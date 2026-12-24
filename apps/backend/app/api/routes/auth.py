@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 
-from app.api.deps import CurrentUserId, DBSession
+from app.api.deps import CurrentUserId, DBSession, SessionCookie
 from app.core.config import settings
 from app.repositories.user_credential_repository import UserCredentialRepository
 from app.repositories.user_repository import UserRepository
@@ -40,9 +40,9 @@ def login(
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(service: AuthServiceDep) -> Response:
+def logout(service: AuthServiceDep, session_cookie: SessionCookie = None) -> Response:
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    service.logout(response=response)
+    service.logout(response=response, session_cookie=session_cookie)
     return response
 
 

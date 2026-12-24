@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.user import User
@@ -34,6 +34,12 @@ class UserRepository:
         self.db.flush()
         self.db.refresh(user)
         return user
+
+    def revoke_sessions(self, *, user_id: uuid.UUID, current_version: int | None = None) -> None:
+        statement = update(User).where(User.id == user_id)
+        if current_version is not None:
+            statement = statement.where(User.session_version == current_version)
+        self.db.execute(statement.values(session_version=User.session_version + 1))
 
     def delete(self, *, user: User) -> None:
         self.db.delete(user)

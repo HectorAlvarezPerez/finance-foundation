@@ -61,3 +61,22 @@ def test_should_refuse_to_create_another_user_when_the_email_does_not_match(
 ):
     with pytest.raises(SystemExit, match="already has users"):
         run_owner_command()
+
+
+def test_should_revoke_existing_sessions_when_the_owner_changes_the_password(
+    client, monkeypatch, run_owner_command
+):
+    run_owner_command()
+    login = client.post("/api/v1/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert login.status_code == 200
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+    new_password = "a-different-owner-password"
+    monkeypatch.setattr(set_owner_password.getpass, "getpass", lambda _prompt: new_password)
+    set_owner_password.main()
+    assert client.get("/api/v1/auth/me").status_code == 401
+    old_login = client.post("/api/v1/auth/login", json={"email": EMAIL, "password": PASSWORD})
+    assert old_login.status_code == 401
+    assert client.post(
+        "/api/v1/auth/login", json={"email": EMAIL, "password": new_password}
+    ).status_code == 200

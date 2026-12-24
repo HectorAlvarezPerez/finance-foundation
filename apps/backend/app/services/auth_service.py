@@ -4,7 +4,12 @@ from fastapi import HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import create_session_token, hash_password, verify_password
+from app.core.security import (
+    create_session_token,
+    hash_password,
+    read_session_token,
+    verify_password,
+)
 from app.models.user import User
 from app.repositories.user_credential_repository import UserCredentialRepository
 from app.repositories.user_repository import UserRepository
@@ -44,8 +49,8 @@ class AuthService:
             user_id=user.id,
             password_hash=hash_password(payload.password),
         )
+        self.set_session_cookie(response=response, user=user)
         self.db.commit()
-        self.set_session_cookie(response=response, user_id=user.id)
         return user
 
     def login(self, *, payload: AuthLoginRequest, response: Response) -> User:
@@ -63,10 +68,19 @@ class AuthService:
                 detail="Invalid email or password",
             )
 
-        self.set_session_cookie(response=response, user_id=user.id)
+        self.set_session_cookie(response=response, user=user)
         return user
 
-    def logout(self, *, response: Response) -> None:
+    def logout(self, *, response: Response, session_cookie: str | None) -> None:
+        identity = read_session_token(session_cookie) if session_cookie else None
+        if identity is not None:
+            user_id, version = identity
+            self.user_repository.revoke_sessions(user_id=user_id, current_version=version)
+            self.db.commit()
+
+        self.clear_session_cookie(response=response)
+
+    def clear_session_cookie(self, *, response: Response) -> None:
         response.delete_cookie(
             key=settings.session_cookie_name,
             path="/",
@@ -78,19 +92,21 @@ class AuthService:
     def get_user(self, *, user_id: uuid.UUID) -> User:
         user = self.user_repository.get(user_id=user_id)
         if user is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required"
+            )
         return user
 
     def delete_account(self, *, user_id: uuid.UUID, response: Response) -> None:
         user = self.get_user(user_id=user_id)
         self.user_repository.delete(user=user)
         self.db.commit()
-        self.logout(response=response)
+        self.clear_session_cookie(response=response)
 
-    def set_session_cookie(self, *, response: Response, user_id: uuid.UUID) -> None:
+    def set_session_cookie(self, *, response: Response, user: User) -> None:
         response.set_cookie(
             key=settings.session_cookie_name,
-            value=create_session_token(user_id),
+            value=create_session_token(user.id, user.session_version),
             max_age=settings.session_cookie_max_age,
             httponly=True,
             secure=settings.session_cookie_secure,

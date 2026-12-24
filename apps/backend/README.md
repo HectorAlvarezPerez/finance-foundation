@@ -42,3 +42,7 @@ The command asks for the password twice with hidden input. If the owner already
 has an account, enter the exact email stored on that account. The command keeps
 its user ID, name and financial data. If the database has no users, the command
 creates the owner and accepts an optional `--name`.
+
+Sessions expire after `SESSION_COOKIE_MAX_AGE` seconds (seven days by default).
+Signing out or setting a new password revokes all existing sessions for that
+user. Users with cookies issued before this update need to sign in again.

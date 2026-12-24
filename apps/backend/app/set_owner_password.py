@@ -39,6 +39,7 @@ def main() -> None:
             "Enter a valid email, name, and a password of 8 to 128 characters."
         ) from None
 
+    password_digest = hash_password(owner.password)
     with SessionLocal.begin() as db:
         users = UserRepository(db)
         credentials = UserCredentialRepository(db)
@@ -52,7 +53,9 @@ def main() -> None:
                 email=owner.email, name=owner.name, auth_provider_user_id="local:owner"
             )
 
-        password_digest = hash_password(owner.password)
+        else:
+            users.revoke_sessions(user_id=user.id)
+
         credential = credentials.get_for_user(user_id=user.id)
         if credential is None:
             credentials.create(user_id=user.id, password_hash=password_digest)

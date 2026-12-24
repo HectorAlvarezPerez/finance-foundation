@@ -10,7 +10,7 @@ def test_should_return_404_when_a_removed_login_route_is_requested(client, provi
 
 
 @pytest.mark.usefixtures("enable_registration")
-def test_register_sets_session_and_returns_user(client) -> None:
+def test_should_create_a_session_when_registration_succeeds(client) -> None:
     response = client.post(
         "/api/v1/auth/register",
         json={
@@ -32,7 +32,7 @@ def test_register_sets_session_and_returns_user(client) -> None:
 
 
 @pytest.mark.usefixtures("enable_registration")
-def test_login_and_logout_flow(client) -> None:
+def test_should_allow_a_new_login_when_the_user_has_logged_out(client) -> None:
     register = client.post(
         "/api/v1/auth/register",
         json={
@@ -64,7 +64,7 @@ def test_login_and_logout_flow(client) -> None:
 
 
 @pytest.mark.usefixtures("enable_registration")
-def test_login_rejects_invalid_credentials(client) -> None:
+def test_should_reject_login_when_the_password_does_not_match(client) -> None:
     register = client.post(
         "/api/v1/auth/register",
         json={
@@ -89,7 +89,7 @@ def test_login_rejects_invalid_credentials(client) -> None:
 
 
 @pytest.mark.usefixtures("enable_registration")
-def test_delete_current_account_removes_session_and_user(client) -> None:
+def test_should_remove_the_session_and_user_when_the_account_is_deleted(client) -> None:
     register = client.post(
         "/api/v1/auth/register",
         json={
@@ -158,3 +158,50 @@ def test_should_allow_existing_user_to_login_when_registration_is_disabled(clien
         settings.allow_registration = original
 
     assert login.status_code == 200
+
+
+def test_should_reject_old_cookies_when_the_user_logs_out(client, enable_registration):
+    register = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner@example.com", "name": "Owner", "password": "private-password"},
+    )
+    old_cookie = f"{settings.session_cookie_name}={register.cookies[settings.session_cookie_name]}"
+    assert client.post("/api/v1/auth/logout").status_code == 204
+    assert client.get("/api/v1/auth/me", headers={"Cookie": old_cookie}).status_code == 401
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner@example.com", "password": "private-password"},
+    )
+    assert login.status_code == 200
+    assert client.post("/api/v1/auth/logout", headers={"Cookie": old_cookie}).status_code == 204
+    fresh_cookie = f"{settings.session_cookie_name}={login.cookies[settings.session_cookie_name]}"
+    assert client.get("/api/v1/auth/me", headers={"Cookie": fresh_cookie}).status_code == 200
+
+
+def test_should_reject_the_cookie_when_the_server_side_max_age_has_elapsed(
+    client, enable_registration, monkeypatch
+):
+    from itsdangerous import TimestampSigner
+
+    timestamp = 1_800_000_000
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: timestamp)
+    register = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner@example.com", "name": "Owner", "password": "private-password"},
+    )
+    assert register.status_code == 201
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+    timestamp += settings.session_cookie_max_age + 1
+    assert client.get("/api/v1/auth/me").status_code == 401
+
+
+def test_should_return_401_when_the_session_user_no_longer_exists(client, enable_registration):
+    register = client.post(
+        "/api/v1/auth/register",
+        json={"email": "owner@example.com", "name": "Owner", "password": "private-password"},
+    )
+    old_cookie = f"{settings.session_cookie_name}={register.cookies[settings.session_cookie_name]}"
+    assert client.delete("/api/v1/auth/me").status_code == 204
+    assert client.get("/api/v1/accounts", headers={"Cookie": old_cookie}).status_code == 401
