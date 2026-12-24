@@ -5,7 +5,7 @@ export type AccountCreate = components["schemas"]["AccountCreate"];
 export type AccountUpdate = components["schemas"]["AccountUpdate"];
 
 export type AuthLoginRequest = components["schemas"]["AuthLoginRequest"];
-export type AuthProvidersRead = components["schemas"]["AuthProvidersRead"];
+export type AuthConfigRead = components["schemas"]["AuthConfigRead"];
 export type AuthRegisterRequest = components["schemas"]["AuthRegisterRequest"];
 export type User = components["schemas"]["AuthUserRead"];
 

@@ -18,10 +18,6 @@ class UserRepository:
         statement = select(User).where(User.email == email)
         return self.db.scalar(statement)
 
-    def get_by_auth_provider_user_id(self, *, auth_provider_user_id: str) -> User | None:
-        statement = select(User).where(User.auth_provider_user_id == auth_provider_user_id)
-        return self.db.scalar(statement)
-
     def create(
         self,
         *,
@@ -34,22 +30,6 @@ class UserRepository:
             email=email,
             name=name,
         )
-        self.db.add(user)
-        self.db.flush()
-        self.db.refresh(user)
-        return user
-
-    def update_identity(
-        self,
-        *,
-        user: User,
-        email: str,
-        name: str,
-        auth_provider_user_id: str,
-    ) -> User:
-        user.email = email
-        user.name = name
-        user.auth_provider_user_id = auth_provider_user_id
         self.db.add(user)
         self.db.flush()
         self.db.refresh(user)

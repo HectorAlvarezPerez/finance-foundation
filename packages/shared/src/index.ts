@@ -5,7 +5,7 @@ export type {
   AccountType,
   AccountUpdate,
   AuthLoginRequest,
-  AuthProvidersRead,
+  AuthConfigRead,
   AuthRegisterRequest,
   Budget,
   BudgetBatchDeleteResponse,

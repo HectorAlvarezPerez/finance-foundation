@@ -41,66 +41,15 @@ export interface paths {
         patch: operations["update_account_api_v1_accounts__account_id__patch"];
         trace?: never;
     };
-    "/api/v1/auth/entra/callback": {
+    "/api/v1/auth/config": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Complete Entra Login */
-        get: operations["complete_entra_login_api_v1_auth_entra_callback_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/auth/entra/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Start Entra Login */
-        get: operations["start_entra_login_api_v1_auth_entra_start_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/auth/google/callback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Complete Google Login */
-        get: operations["complete_google_login_api_v1_auth_google_callback_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/auth/google/start": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Start Google Login */
-        get: operations["start_google_login_api_v1_auth_google_start_get"];
+        /** Auth Config */
+        get: operations["auth_config_api_v1_auth_config_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -156,23 +105,6 @@ export interface paths {
         post?: never;
         /** Delete Me */
         delete: operations["delete_me_api_v1_auth_me_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/auth/providers": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Providers */
-        get: operations["providers_api_v1_auth_providers_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -773,6 +705,11 @@ export interface components {
          * @enum {string}
          */
         AssetType: "index_fund" | "bond_fund" | "crypto" | "stock" | "gold" | "etf";
+        /** AuthConfigRead */
+        AuthConfigRead: {
+            /** Registration Enabled */
+            registration_enabled: boolean;
+        };
         /** AuthLoginRequest */
         AuthLoginRequest: {
             /**
@@ -782,20 +719,6 @@ export interface components {
             email: string;
             /** Password */
             password: string;
-        };
-        /** AuthProvidersRead */
-        AuthProvidersRead: {
-            /** Entra External Id Enabled */
-            entra_external_id_enabled: boolean;
-            /** Google Enabled */
-            google_enabled: boolean;
-            /** Local Password Enabled */
-            local_password_enabled: boolean;
-            /**
-             * Registration Enabled
-             * @default true
-             */
-            registration_enabled: boolean;
         };
         /** AuthRegisterRequest */
         AuthRegisterRequest: {
@@ -1912,14 +1835,9 @@ export interface operations {
             };
         };
     };
-    complete_entra_login_api_v1_auth_entra_callback_get: {
+    auth_config_api_v1_auth_config_get: {
         parameters: {
-            query?: {
-                code?: string | null;
-                state?: string | null;
-                error?: string | null;
-                error_description?: string | null;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -1927,117 +1845,12 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            307: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_entra_login_api_v1_auth_entra_start_get: {
-        parameters: {
-            query?: {
-                next?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            307: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    complete_google_login_api_v1_auth_google_callback_get: {
-        parameters: {
-            query?: {
-                code?: string | null;
-                state?: string | null;
-                error?: string | null;
-                error_description?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            307: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_google_login_api_v1_auth_google_start_get: {
-        parameters: {
-            query?: {
-                next?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            307: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["AuthConfigRead"];
                 };
             };
         };
@@ -2153,26 +1966,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    providers_api_v1_auth_providers_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthProvidersRead"];
                 };
             };
         };

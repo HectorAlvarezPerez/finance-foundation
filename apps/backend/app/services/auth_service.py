@@ -87,38 +87,6 @@ class AuthService:
         self.db.commit()
         self.logout(response=response)
 
-    def upsert_external_user(
-        self,
-        *,
-        auth_provider_user_id: str,
-        email: str,
-        name: str,
-    ) -> User:
-        user = self.user_repository.get_by_auth_provider_user_id(
-            auth_provider_user_id=auth_provider_user_id
-        )
-
-        if user is None:
-            user = self.user_repository.get_by_email(email=email)
-
-        if user is None:
-            self._ensure_registration_allowed()
-            user = self.user_repository.create(
-                email=email,
-                name=name,
-                auth_provider_user_id=auth_provider_user_id,
-            )
-        else:
-            user = self.user_repository.update_identity(
-                user=user,
-                email=email,
-                name=name,
-                auth_provider_user_id=auth_provider_user_id,
-            )
-
-        self.db.commit()
-        return user
-
     def set_session_cookie(self, *, response: Response, user_id: uuid.UUID) -> None:
         response.set_cookie(
             key=settings.session_cookie_name,

@@ -1,5 +1,5 @@
 from app.schemas.accounts import AccountCreate, AccountListResponse, AccountRead, AccountUpdate
-from app.schemas.auth import AuthLoginRequest, AuthProvidersRead, AuthRegisterRequest, AuthUserRead
+from app.schemas.auth import AuthConfigRead, AuthLoginRequest, AuthRegisterRequest, AuthUserRead
 from app.schemas.budgets import BudgetCreate, BudgetListResponse, BudgetRead, BudgetUpdate
 from app.schemas.categories import (
     CategoryCreate,
@@ -23,7 +23,7 @@ __all__ = [
     "AccountRead",
     "AccountUpdate",
     "AuthLoginRequest",
-    "AuthProvidersRead",
+    "AuthConfigRead",
     "AuthRegisterRequest",
     "AuthUserRead",
     "BudgetCreate",

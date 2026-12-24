@@ -1,6 +1,6 @@
 import uuid
 
-from itsdangerous import BadSignature, SignatureExpired, URLSafeSerializer, URLSafeTimedSerializer
+from itsdangerous import BadSignature, URLSafeSerializer
 from pwdlib import PasswordHash
 
 from app.core.config import settings
@@ -19,10 +19,6 @@ def verify_password(password: str, hashed_password: str) -> bool:
 
 def _get_session_serializer() -> URLSafeSerializer:
     return URLSafeSerializer(settings.session_secret_key, salt="session")
-
-
-def _get_auth_state_serializer() -> URLSafeTimedSerializer:
-    return URLSafeTimedSerializer(settings.session_secret_key, salt="auth-state")
 
 
 def create_session_token(user_id: uuid.UUID) -> str:
@@ -45,24 +41,3 @@ def read_session_token(token: str) -> uuid.UUID | None:
         return uuid.UUID(user_id)
     except ValueError:
         return None
-
-
-def create_auth_state_token(payload: dict[str, str]) -> str:
-    serializer = _get_auth_state_serializer()
-    return serializer.dumps(payload)
-
-
-def read_auth_state_token(token: str) -> dict[str, str] | None:
-    serializer = _get_auth_state_serializer()
-    try:
-        payload = serializer.loads(token, max_age=settings.auth_state_max_age)
-    except (BadSignature, SignatureExpired):
-        return None
-
-    if not isinstance(payload, dict):
-        return None
-
-    if not all(isinstance(key, str) and isinstance(value, str) for key, value in payload.items()):
-        return None
-
-    return payload
