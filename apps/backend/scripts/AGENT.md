@@ -40,7 +40,8 @@ Desde `apps/backend` apunta `FINANCE_TEST_POSTGRES_URL` a una base PostgreSQL
 vacía y desechable en loopback, cuyo nombre empiece por `ff_test_`. Usa un rol
 con permiso para crear bases. Cada prueba crea y elimina su propia base
 sintética. Las pruebas cubren la actualización y vuelta atrás, la contraseña
-preexistente, la paginación y la concurrencia.
+preexistente, la paginación y la concurrencia. Ten Bash, OpenSSL y el cliente
+`psql` disponibles para comprobar el bloque de vuelta atrás de la guía.
 
 ```sh
 FINANCE_TEST_POSTGRES_URL=postgresql+psycopg://USUARIO:CLAVE@127.0.0.1:PUERTO/ff_test_workspace \

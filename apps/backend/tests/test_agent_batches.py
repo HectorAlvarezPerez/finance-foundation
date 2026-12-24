@@ -642,7 +642,10 @@ def test_should_recover_a_bank_line_when_its_movement_was_deleted(batch_api, cli
     assert (
         batch_api.undo(original_batch, force=True).json()["detail"]["code"] == "dependent_batches"
     )
-    assert batch_api.undo(payload["id"]).status_code == 200
+    for dry_run in (True, False):
+        undo = batch_api.undo(payload["id"], dry_run=dry_run)
+        assert undo.status_code == 200, undo.text
+        assert undo.json()["removed_bank_lines"] == 0
     with TestingSessionLocal() as db:
         line = db.scalars(select(AgentBankLine)).one()
         assert str(line.batch_id) == original_batch
@@ -957,3 +960,82 @@ def test_should_log_only_database_error_metadata_when_a_batch_is_unavailable(
     for private_marker in ("TEST_PRIVATE_SQL", "TEST_PRIVATE_PARAMETER"):
         assert private_marker not in caplog.text
         assert private_marker not in response.text
+
+
+def test_should_reject_an_incomplete_statement_when_an_orphaned_line_is_omitted(batch_api, client):
+    payload = make_batch(batch_api)
+    result = batch_api.post(payload)
+    movement = result.json()["summary"]["bank_lines"][0]["transaction_id"]
+    assert (
+        client.delete(f"/api/v1/transactions/{movement}", headers=batch_api.session).status_code
+        == 204
+    )
+
+    payload["id"] = str(uuid4())
+    payload["statement"]["closing_balance"] = "1007.00"
+    payload["bank_lines"] = [
+        {
+            "ref": "b",
+            "date": "2026-11-03",
+            "amount": "7.00",
+            "description": "Synthetic credit",
+        }
+    ]
+    payload["transactions"][0].update(amount="7.00", date="2026-11-03", line_refs=["b"])
+    response = batch_api.post(payload)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "statement_missing_known_lines"
+    assert database_counts() == (0, 1, 0, 1)
+
+
+def test_should_reject_transfer_pairing_when_the_source_bank_line_is_known(batch_api):
+    payload = make_batch(batch_api)
+    assert batch_api.post(payload).status_code == 200
+    destination = batch_api.account("Synthetic destination")
+    opposite = batch_api.transaction(destination, "10.00")
+    payload["id"] = str(uuid4())
+    payload["transactions"][0].update(
+        transfer_account_id=destination,
+        transfer_transaction_id=opposite,
+    )
+    response = batch_api.post(payload)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "transfer_source_already_booked"
+    assert database_counts() == (2, 1, 0, 1)
+
+
+def test_should_warn_about_a_closing_gap_when_a_bank_line_is_ignored(batch_api):
+    payload = make_batch(batch_api)
+    payload["statement"].update(opening_balance="0.00", closing_balance="-10.00")
+    payload["transactions"] = []
+    payload["ignored_lines"] = [{"ref": "a", "reason": "Synthetic ignored debit"}]
+    result = batch_api.post(payload)
+    assert result.status_code == 200, result.text
+    summary = result.json()["summary"]
+    assert summary["reconciliation"]["closing_gap_after"] == "10.00"
+    assert any("Closing balance gap" in note for note in summary["warnings"])
+
+
+@pytest.mark.parametrize("kind", ["wrong_amount", "payflow"])
+def test_should_reject_transfer_pairing_when_the_opposite_leg_is_ineligible(batch_api, kind):
+    payload = make_batch(batch_api)
+    destination = batch_api.account("Synthetic destination")
+    opposite = batch_api.transaction(destination, "11.00" if kind == "wrong_amount" else "10.00")
+    if kind == "payflow":
+        with TestingSessionLocal() as db:
+            row = db.scalars(select(Transaction)).one()
+            row.payflow_role = "settlement"
+            db.commit()
+    payload["transactions"][0].update(
+        transfer_account_id=destination,
+        transfer_transaction_id=opposite,
+    )
+
+    response = batch_api.post(payload)
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    if kind == "payflow":
+        assert detail["code"] == "payflow_read_only"
+    else:
+        assert "opposite amount" in detail["message"]
+    assert database_counts() == (1, 0, 0, 0)

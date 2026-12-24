@@ -1,7 +1,7 @@
 import uuid
 from datetime import date
 
-from sqlalchemy import Select, delete, func, or_, select
+from sqlalchemy import Select, delete, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.models.category import Category
@@ -139,12 +139,30 @@ class TransactionRepository:
 
         return list(self.db.scalars(statement))
 
-    def get_for_user(self, *, user_id: uuid.UUID, transaction_id: uuid.UUID) -> Transaction | None:
+    def get_for_user(
+        self, *, user_id: uuid.UUID, transaction_id: uuid.UUID, for_update: bool = False
+    ) -> Transaction | None:
         statement = select(Transaction).where(
             Transaction.user_id == user_id,
             Transaction.id == transaction_id,
         )
+        if for_update:
+            if self.db.get_bind().dialect.name == "sqlite":
+                # Reserve the writer before a concurrent batch can pair this movement.
+                self.db.execute(text("BEGIN IMMEDIATE"))
+            else:
+                statement = statement.with_for_update()
         return self.db.scalar(statement)
+
+    def list_group(self, *, user_id: uuid.UUID, transfer_group_id: uuid.UUID) -> list[Transaction]:
+        return list(
+            self.db.scalars(
+                select(Transaction).where(
+                    Transaction.user_id == user_id,
+                    Transaction.transfer_group_id == transfer_group_id,
+                )
+            )
+        )
 
     def create(self, *, user_id: uuid.UUID, payload: dict[str, object]) -> Transaction:
         transaction = Transaction(user_id=user_id, **payload)

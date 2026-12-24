@@ -21,7 +21,9 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "transactions"
     __table_args__ = (
         CheckConstraint(
-            "(payflow_role IS NULL AND payflow_gross_amount IS NULL "
+            "(payflow_role IS NOT NULL OR "
+            "(payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL)) AND "
+            "((payflow_role IS NULL AND payflow_gross_amount IS NULL "
             "AND payflow_full_net_amount IS NULL) OR "
             "(payflow_role = 'expense' AND amount < 0 "
             "AND payflow_gross_amount IS NOT NULL AND payflow_gross_amount >= 0 "
@@ -29,7 +31,7 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "AND payflow_gross_amount >= payflow_full_net_amount "
             "AND payflow_full_net_amount >= -amount) OR "
             "(payflow_role = 'settlement' AND amount >= 0 "
-            "AND payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL)",
+            "AND payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL))",
             name="payflow_state",
         ),
     )

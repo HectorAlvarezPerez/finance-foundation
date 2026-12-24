@@ -70,8 +70,12 @@ class TransactionService:
             offset=offset,
         )
 
-    def get_transaction(self, *, user_id: uuid.UUID, transaction_id: uuid.UUID) -> Transaction:
-        transaction = self.repository.get_for_user(user_id=user_id, transaction_id=transaction_id)
+    def get_transaction(
+        self, *, user_id: uuid.UUID, transaction_id: uuid.UUID, for_update: bool = False
+    ) -> Transaction:
+        transaction = self.repository.get_for_user(
+            user_id=user_id, transaction_id=transaction_id, for_update=for_update
+        )
         if transaction is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -106,11 +110,36 @@ class TransactionService:
         transaction_id: uuid.UUID,
         payload: TransactionUpdate,
     ) -> Transaction:
-        transaction = self.get_transaction(user_id=user_id, transaction_id=transaction_id)
+        transaction = self.get_transaction(
+            user_id=user_id, transaction_id=transaction_id, for_update=True
+        )
         self._require_mutable(transaction)
         updates = payload.model_dump(exclude_unset=True)
         if not updates:
             return transaction
+
+        if transaction.transfer_group_id is not None:
+            opposite_legs = self._require_mutable_transfer_legs(transaction)
+            if (
+                len(opposite_legs) != 1
+                or transaction.amount == 0
+                or opposite_legs[0].amount != -transaction.amount
+                or opposite_legs[0].account_id == transaction.account_id
+                or opposite_legs[0].currency != transaction.currency
+            ):
+                raise HTTPException(409, "Transfer legs are inconsistent")
+            opposite = opposite_legs[0]
+            opposite_account = self._require_account(
+                user_id=user_id, account_id=opposite.account_id
+            )
+            self._validate_currency_matches_account(
+                currency=opposite.currency, account=opposite_account
+            )
+            for field in ("account_id", "amount", "currency", "date"):
+                if field in updates and updates[field] != getattr(transaction, field):
+                    raise HTTPException(
+                        409, "A single transfer leg cannot change account, amount, currency or date"
+                    )
 
         account_id = updates.get("account_id", transaction.account_id)
         category_id = updates.get("category_id", transaction.category_id)
@@ -129,6 +158,7 @@ class TransactionService:
         transaction = self.get_transaction(user_id=user_id, transaction_id=transaction_id)
         self._require_mutable(transaction)
         if transaction.transfer_group_id is not None:
+            self._require_mutable_transfer_legs(transaction)
             # Deleting one leg of a transfer removes both legs.
             self.repository.delete_group(
                 user_id=user_id,
@@ -137,6 +167,20 @@ class TransactionService:
         else:
             self.repository.delete(transaction)
         self.db.commit()
+
+    def _require_mutable_transfer_legs(self, transaction: Transaction) -> list[Transaction]:
+        group_id = transaction.transfer_group_id
+        assert group_id is not None
+        opposite_legs = [
+            leg
+            for leg in self.repository.list_group(
+                user_id=transaction.user_id, transfer_group_id=group_id
+            )
+            if leg.id != transaction.id
+        ]
+        for leg in opposite_legs:
+            self._require_mutable(leg)
+        return opposite_legs
 
     def _require_mutable(self, transaction: Transaction) -> None:
         if transaction.payflow_role is not None:

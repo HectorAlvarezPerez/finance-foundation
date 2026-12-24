@@ -227,6 +227,14 @@ class BatchApplication:
                     )
                 known = lines.already_booked(movement.line_refs, target)
                 if known:
+                    if isinstance(movement, NewMovement) and movement.transfer_transaction_id:
+                        raise HTTPException(
+                            409,
+                            {
+                                "code": "transfer_source_already_booked",
+                                "message": "An already booked line cannot be paired to another leg",
+                            },
+                        )
                     if isinstance(movement, AttachMovement):
                         self._validate_known_attachment(movement)
                     continue
@@ -257,10 +265,7 @@ class BatchApplication:
             closing_gap = app_close - statement.closing_balance
             if opening_gap != ZERO:
                 self.summary.warnings.append("Opening balance gap remains after this batch")
-            ignored_total = sum(
-                (lines.lines[line.ref].amount for line in self.payload.ignored_lines), ZERO
-            )
-            if closing_gap - opening_gap != self.summary.adjustment_effect - ignored_total:
+            if closing_gap - opening_gap != self.summary.adjustment_effect:
                 self.summary.warnings.append(
                     "Closing balance gap differs from the opening gap and explained adjustments"
                 )

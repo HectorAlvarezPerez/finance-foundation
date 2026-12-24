@@ -668,7 +668,10 @@ def test_commit_import_skips_duplicates_within_batch_and_existing_transactions(
     [("Mercadona", "history"), ("Mercadona Valencia", "pattern")],
 )
 def test_should_suggest_category_when_a_merchant_matches_history(
-    client, user_id, description, source,
+    client,
+    user_id,
+    description,
+    source,
 ) -> None:
     account_response = client.post(
         "/api/v1/accounts",
@@ -1028,3 +1031,91 @@ def test_transfer_rejects_same_account_and_cross_currency(client, user_id) -> No
         },
     )
     assert cross.status_code == 400
+
+
+@pytest.fixture
+def editable_transfer(client, user_id):
+    headers = {"X-User-Id": str(user_id)}
+    source = _make_account(client, user_id, "Synthetic origin")
+    target = _make_account(client, user_id, "Synthetic destination")
+    response = client.post(
+        "/api/v1/transactions/transfer",
+        headers=headers,
+        json={
+            "from_account_id": source,
+            "to_account_id": target,
+            "date": "2025-03-10",
+            "amount": "10.00",
+            "description": "Synthetic transfer",
+        },
+    )
+    assert response.status_code == 201
+    outgoing, incoming = response.json()["transactions"]
+    return headers, outgoing, incoming
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("amount", "50.00"),
+        ("amount", "-10.00"),
+        ("date", "2025-03-11"),
+        ("currency", "USD"),
+        ("account_id", None),
+    ],
+)
+def test_should_preserve_transfer_legs_when_one_leg_changes_financial_fields(
+    client, editable_transfer, field, value
+):
+    headers, outgoing, incoming = editable_transfer
+    response = client.patch(
+        f"/api/v1/transactions/{incoming['id']}",
+        headers=headers,
+        json={field: outgoing["account_id"] if field == "account_id" else value},
+    )
+    assert response.status_code == 409, response.text
+    for leg in (outgoing, incoming):
+        assert client.get(f"/api/v1/transactions/{leg['id']}", headers=headers).json() == leg
+
+
+def test_should_allow_metadata_edits_when_the_transfer_values_stay_intact(
+    client, editable_transfer
+):
+    headers, outgoing, incoming = editable_transfer
+    response = client.patch(
+        f"/api/v1/transactions/{incoming['id']}",
+        headers=headers,
+        json={
+            **{field: incoming[field] for field in ("account_id", "amount", "currency", "date")},
+            "notes": "Synthetic note",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["notes"] == "Synthetic note"
+    assert client.get(f"/api/v1/transactions/{outgoing['id']}", headers=headers).json() == outgoing
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_should_protect_a_transfer_when_the_opposite_leg_is_payflow(
+    client, editable_transfer, method
+):
+    from uuid import UUID
+
+    from conftest import TestingSessionLocal
+
+    from app.models.transaction import Transaction
+
+    headers, outgoing, incoming = editable_transfer
+    with TestingSessionLocal() as db:
+        row = db.get(Transaction, UUID(incoming["id"]))
+        assert row is not None
+        row.payflow_role = "settlement"
+        db.commit()
+
+    kwargs = {"json": {"notes": "Synthetic note"}} if method == "PATCH" else {}
+    response = client.request(
+        method, f"/api/v1/transactions/{outgoing['id']}", headers=headers, **kwargs
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "Payflow history is read-only"
+    assert client.get("/api/v1/transactions", headers=headers).json()["total"] == 2

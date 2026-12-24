@@ -13,8 +13,42 @@ down_revision = "6c18a8dae194"
 branch_labels = None
 depends_on = None
 
+_CHECK_NAME = "ck_transactions_payflow_state"
+_LEGACY_PAYFLOW_CHECK = (
+    "(payflow_role IS NULL AND payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL) "
+    "OR (payflow_role = 'expense' AND amount < 0 AND payflow_gross_amount IS NOT NULL AND "
+    "payflow_gross_amount >= 0 AND payflow_full_net_amount IS NOT NULL AND "
+    "payflow_full_net_amount >= 0 AND payflow_gross_amount >= payflow_full_net_amount AND "
+    "payflow_full_net_amount >= -amount) OR (payflow_role = 'settlement' AND amount >= 0 AND "
+    "payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL)"
+)
+_NO_UNTAGGED_ANALYTICS = (
+    "payflow_role IS NOT NULL OR (payflow_gross_amount IS NULL AND payflow_full_net_amount IS NULL)"
+)
+
+
+def _existing_payflow_check_name() -> str:
+    # PostgreSQL below 893e654a2e8b may have applied the naming convention
+    # to the name already supplied by the Payflow revision.
+    generated_name = f"ck_transactions_{_CHECK_NAME}"
+    if op.get_context().as_sql:
+        return generated_name if op.get_context().dialect.name == "postgresql" else _CHECK_NAME
+    names = {
+        item["name"] for item in sa.inspect(op.get_bind()).get_check_constraints("transactions")
+    }
+    candidates = names & {_CHECK_NAME, generated_name}
+    if len(candidates) != 1:
+        raise RuntimeError("Expected exactly one Payflow check constraint on transactions")
+    return next(iter(candidates))
+
 
 def upgrade() -> None:
+    if not op.get_context().as_sql and op.get_bind().scalar(
+        sa.text(f"SELECT 1 FROM transactions WHERE NOT ({_NO_UNTAGGED_ANALYTICS}) LIMIT 1")
+    ):
+        raise RuntimeError("Payflow amounts without a role must be reviewed before upgrading")
+
+    check_name = _existing_payflow_check_name()
     op.create_table(
         "agent_tokens",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -51,28 +85,18 @@ def upgrade() -> None:
         sa.Column("undone_at", sa.DateTime(timezone=True)),
     )
     op.create_index("ix_agent_batches_token_id", "agent_batches", ["token_id"])
-    if op.get_context().dialect.name == "sqlite":
-        with op.batch_alter_table("transactions") as batch:
-            batch.add_column(sa.Column("batch_id", sa.Uuid()))
-            batch.create_foreign_key(
-                "fk_transactions_batch_id_agent_batches",
-                "agent_batches",
-                ["batch_id"],
-                ["id"],
-                ondelete="SET NULL",
-            )
-    else:
-        op.add_column(
-            "transactions",
-            sa.Column(
-                "batch_id",
-                sa.Uuid(),
-                sa.ForeignKey(
-                    "agent_batches.id",
-                    name="fk_transactions_batch_id_agent_batches",
-                    ondelete="SET NULL",
-                ),
-            ),
+    with op.batch_alter_table("transactions") as batch:
+        batch.add_column(sa.Column("batch_id", sa.Uuid()))
+        batch.create_foreign_key(
+            "fk_transactions_batch_id_agent_batches",
+            "agent_batches",
+            ["batch_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
+        batch.drop_constraint(op.f(check_name), type_="check")
+        batch.create_check_constraint(
+            op.f(check_name), f"({_NO_UNTAGGED_ANALYTICS}) AND ({_LEGACY_PAYFLOW_CHECK})"
         )
     op.create_index("ix_transactions_batch_id", "transactions", ["batch_id"])
     op.create_table(
@@ -107,10 +131,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    check_name = _existing_payflow_check_name()
     op.drop_table("agent_bank_lines")
     with op.batch_alter_table("transactions") as batch:
         batch.drop_index("ix_transactions_batch_id")
         batch.drop_constraint("fk_transactions_batch_id_agent_batches", type_="foreignkey")
         batch.drop_column("batch_id")
+        batch.drop_constraint(op.f(check_name), type_="check")
+        batch.create_check_constraint(op.f(check_name), _LEGACY_PAYFLOW_CHECK)
     op.drop_table("agent_batches")
     op.drop_table("agent_tokens")

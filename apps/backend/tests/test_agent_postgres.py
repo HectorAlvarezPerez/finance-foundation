@@ -1,10 +1,15 @@
 """Integration tests against an empty, disposable PostgreSQL database."""
 
 import os
+import re
+import shutil
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -12,6 +17,7 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
@@ -24,6 +30,7 @@ from app.models.account import Account
 from app.models.agent import AgentBankLine, AgentBatch, AgentToken
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.models.user_credential import UserCredential
 from app.repositories.transaction_repository import TransactionRepository
 
 PAYFLOW = "7a1f2c3d4e5f"
@@ -147,6 +154,13 @@ def test_should_keep_payflow_rows_and_login_when_upgrading_a_running_postgres_da
     assert before[1] == (3, Decimal("-4"), Decimal("29"), Decimal("21"))
     command.upgrade(config, "head")
     assert read_rows_and_totals() == before
+    untagged_amounts = (
+        transactions.update()
+        .where(transactions.c.payflow_role.is_(None))
+        .values(payflow_gross_amount=25, payflow_full_net_amount=20)
+    )
+    with pytest.raises(IntegrityError, match="payflow_state"), postgres_engine.begin() as conn:
+        conn.execute(untagged_amounts)
     with postgres_engine.connect() as conn:
         assert MigrationContext.configure(conn).get_current_heads() == ("893e654a2e8b",)
     fk = next(
@@ -165,8 +179,13 @@ def test_should_keep_payflow_rows_and_login_when_upgrading_a_running_postgres_da
 
     command.downgrade(config, PAYFLOW)
     assert read_rows_and_totals() == before
+    with postgres_engine.connect() as conn:
+        conn.execute(untagged_amounts)
+        conn.rollback()
     command.upgrade(config, "head")
     assert read_rows_and_totals() == before
+    with pytest.raises(IntegrityError, match="payflow_state"), postgres_engine.begin() as conn:
+        conn.execute(untagged_amounts)
     command.check(config)
 
 
@@ -274,3 +293,160 @@ def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurr
     with Session(postgres_engine) as db:
         for table in (Transaction, AgentBankLine, AgentBatch):
             assert db.scalar(sa.select(sa.func.count()).select_from(table)) == 1
+
+
+def test_should_run_alembic_when_the_database_password_uses_url_escapes(
+    postgres_engine, monkeypatch
+):
+    url = postgres_engine.url
+    if not url.password:
+        pytest.skip("This test requires password authentication")
+    prefix, destination = url.render_as_string(hide_password=False).rsplit("@", 1)
+    credentials = prefix.rsplit(":", 1)[0]
+    encoded = "".join(f"%{byte:02X}" for byte in url.password.encode())
+    monkeypatch.setattr(settings, "database_url", f"{credentials}:{encoded}@{destination}")
+    command.upgrade(Config("alembic.ini"), PAYFLOW)
+    with postgres_engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_heads() == (PAYFLOW,)
+
+
+@pytest.fixture
+def run_documented_rollback(postgres_engine, tmp_path):
+    psql = shutil.which("psql")
+    assert psql, "PostgreSQL rollback integration tests require psql on PATH"
+    guide = Path(__file__).resolve().parents[3] / "docs" / "upgrade-payflow.md"
+    script = (
+        guide.read_text().split("## Vuelta atrás", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+    )
+    # Route Compose commands to the test's actual PostgreSQL and Alembic.
+    # The Bash block itself runs verbatim with only the documented BACKUP_DIR.
+    docker = tmp_path / "docker"
+    docker.write_text(
+        f"#!{sys.executable}\n"
+        + """import os
+import sys
+args = sys.argv[1:]
+if args == ["compose", "stop", "gateway", "frontend", "backend"]:
+    sys.exit(0)
+if args[:4] == ["compose", "exec", "-T", "postgres"]:
+    os.execvp("sh", args[4:])
+if args == ["compose", "run", "--rm", "--no-deps", "backend", "alembic",
+            "downgrade", "7a1f2c3d4e5f"]:
+    os.execv(sys.executable, [sys.executable, "-m", "alembic", *args[6:]])
+sys.exit(f"Unexpected Compose invocation: {args}")
+"""
+    )
+    docker.chmod(0o700)
+    (tmp_path / "totals.before").write_text("0|||\n")
+    url = postgres_engine.url
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "BACKUP_DIR": str(tmp_path),
+        "DATABASE_URL": url.render_as_string(hide_password=False),
+        "PGHOST": str(url.host),
+        "PGPORT": str(url.port),
+        "PGPASSWORD": url.password or "",
+        "POSTGRES_USER": str(url.username),
+        "POSTGRES_DB": str(url.database),
+    }
+
+    def run():
+        return subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize("state", ["payflow", "head_empty", "head_with_data", "head_incomplete"])
+def test_should_guard_the_documented_rollback_when_started_from_a_fresh_shell(
+    postgres_engine, run_documented_rollback, tmp_path, state
+):
+    target = PAYFLOW if state == "payflow" else "head"
+    command.upgrade(Config("alembic.ini"), target)
+    if state == "head_with_data":
+        with Session(postgres_engine) as db:
+            user = User(
+                name="Synthetic owner",
+                email="guard@example.com",
+                auth_provider_user_id=str(uuid4()),
+            )
+            db.add(user)
+            db.flush()
+            db.add(
+                AgentToken(
+                    user_id=user.id,
+                    name="Synthetic token",
+                    token_hash=hash_agent_token(generate_agent_token()),
+                    scope="read",
+                    expires_at=datetime.now(UTC) + timedelta(days=1),
+                )
+            )
+            db.commit()
+    elif state == "head_incomplete":
+        with postgres_engine.begin() as conn:
+            conn.execute(sa.text("DROP TABLE agent_bank_lines"))
+
+    result = run_documented_rollback()
+    blocked = state in {"head_with_data", "head_incomplete"}
+    with postgres_engine.connect() as conn:
+        revision = MigrationContext.configure(conn).get_current_revision()
+    rotation_files = list(tmp_path.glob("session-secret.rollback.*"))
+    if blocked:
+        assert result.returncode == 1
+        assert (
+            "Hay datos del agente" if state == "head_with_data" else "incompleto"
+        ) in result.stderr
+        assert revision == "893e654a2e8b"
+        assert not rotation_files
+    else:
+        assert result.returncode == 0, result.stderr
+        assert revision == PAYFLOW
+        assert len(rotation_files) == 1
+        assert rotation_files[0].stat().st_mode & 0o777 == 0o600
+        assert re.fullmatch(r"[a-f0-9]{96}", rotation_files[0].read_text().strip())
+
+
+def test_should_keep_a_cookie_revoked_when_reinstalling_after_rollback_with_a_new_secret(
+    postgres_engine, run_documented_rollback, tmp_path, monkeypatch
+):
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+    monkeypatch.setattr(settings, "session_secret_key", "synthetic-old-session-key" * 4)
+    password = "Synthetic login phrase 57"
+    email = "rollback@example.com"
+    with Session(postgres_engine) as db:
+        user = User(name="Synthetic test owner", email=email, auth_provider_user_id=str(uuid4()))
+        db.add(user)
+        db.flush()
+        db.add(UserCredential(user_id=user.id, password_hash=hash_password(password)))
+        db.commit()
+
+    with postgres_client(postgres_engine) as client:
+        login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+        assert login.status_code == 200
+        revoked = login.cookies[settings.session_cookie_name]
+        cookie = {"Cookie": f"{settings.session_cookie_name}={revoked}"}
+        assert client.get("/api/v1/auth/me", headers=cookie).status_code == 200
+        assert client.post("/api/v1/auth/logout").status_code == 204
+        assert client.get("/api/v1/auth/me", headers=cookie).status_code == 401
+
+    result = run_documented_rollback()
+    assert result.returncode == 0, result.stderr
+    rotated_key = next(tmp_path.glob("session-secret.rollback.*")).read_text().strip()
+    monkeypatch.setattr(settings, "session_secret_key", rotated_key)
+    command.upgrade(config, "head")
+    with postgres_client(postgres_engine) as client:
+        assert client.get("/api/v1/auth/me", headers=cookie).status_code == 401
+        assert (
+            client.post(
+                "/api/v1/auth/login", json={"email": email, "password": password}
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/auth/me").status_code == 200

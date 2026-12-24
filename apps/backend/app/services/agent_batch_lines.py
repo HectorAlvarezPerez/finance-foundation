@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.account import Account
@@ -102,10 +102,6 @@ class BatchLines:
                     AgentBankLine.account_id == account.id,
                     AgentBankLine.date.between(statement.date_from, statement.date_to),
                     AgentBankLine.external_id.not_in(self.keys.values()),
-                    or_(
-                        AgentBankLine.transaction_id.is_not(None),
-                        AgentBankLine.ignored_reason.is_not(None),
-                    ),
                 )
             ).all()
             if missing:

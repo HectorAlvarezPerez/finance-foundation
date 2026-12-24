@@ -14,7 +14,9 @@ PAYFLOW = "7a1f2c3d4e5f"
 PREVIOUS = "f6b7c8d90123"
 
 
-def test_should_preserve_existing_rows_when_adding_payflow_schema(tmp_path, monkeypatch) -> None:
+def test_should_preserve_rows_and_reject_untagged_amounts_when_upgrading_payflow(
+    tmp_path, monkeypatch
+) -> None:
     url = f"sqlite:///{tmp_path / 'migration.db'}"
     monkeypatch.setattr(settings, "database_url", url)
     config = Config("alembic.ini")
@@ -78,6 +80,28 @@ def test_should_preserve_existing_rows_when_adding_payflow_schema(tmp_path, monk
                     payflow_full_net_amount=12,
                 )
             )
+
+    untagged_amounts = upgraded.update().values(
+        payflow_role=None, payflow_gross_amount=25, payflow_full_net_amount=20
+    )
+    command.upgrade(config, "head")
+    with (
+        pytest.raises(IntegrityError, match="ck_transactions_payflow_state"),
+        engine.begin() as conn,
+    ):
+        conn.execute(untagged_amounts)
+    command.check(config)
+    command.downgrade(config, PAYFLOW)
+    with engine.connect() as conn:
+        conn.execute(untagged_amounts)
+        conn.rollback()
+    command.upgrade(config, "head")
+    command.check(config)
+    with (
+        pytest.raises(IntegrityError, match="ck_transactions_payflow_state"),
+        engine.begin() as conn,
+    ):
+        conn.execute(untagged_amounts)
 
     command.downgrade(config, PREVIOUS)
     assert "payflow_role" not in {

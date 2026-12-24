@@ -2,7 +2,10 @@
 
 La migración prevista parte de `7a1f2c3d4e5f` en PostgreSQL 18.4 y acaba en
 `893e654a2e8b`. La revisión intermedia `6c18a8dae194` añade la versión de
-sesión. La última añade las tablas y referencias del agente. Alembic reconoce
+sesión. La última añade el esquema del agente y endurece la restricción de Payflow.
+Si hay importes Payflow sin un rol, la actualización se detiene antes de
+modificar el esquema del agente. Revisa esas filas con su origen antes de
+continuar. Alembic reconoce
 el identificador que ya tiene la base y conserva los movimientos Payflow.
 La migración de Payflow de este repositorio crea el esquema en instalaciones
 nuevas. El historial de la instancia procede de su propia base o de su copia.
@@ -16,7 +19,8 @@ nuevas. El historial de la instancia procede de su propia base o de su copia.
   local bajo esa configuración, sirve HTTPS en loopback o mantén el modo local.
 - Conserva el secreto existente de 96 caracteres, el nombre de la cookie y
   `SESSION_COOKIE_SAMESITE=lax`. Las sesiones anteriores caducan por el cambio
-  de formato de la cookie. Vuelve a entrar con el correo y la contraseña de
+  de formato de la cookie. Para una vuelta atrás o reinstalación, rota el
+  secreto como se indica más abajo. Vuelve a entrar con el correo y la contraseña de
   la aplicación que ya usas. El OAuth de ngrok sigue delante de la aplicación.
 - Confirma `ALLOW_REGISTRATION=false` y `ALLOW_DEV_USER_HEADER=false`. Deja
   `NEXT_PUBLIC_ENABLE_DEMO_LOGIN` desactivado en el build de la instancia.
@@ -78,6 +82,7 @@ y los IDs de las imágenes en ejecución.
    pg_call 'exec pg_restore --list' < "$backup_dir/pre-upgrade.dump" \
      > "$backup_dir/pre-upgrade.toc"
    sha256sum "$backup_dir/pre-upgrade.dump" > "$backup_dir/pre-upgrade.sha256"
+   printf 'Respaldo previo en %s\n' "$backup_dir"
    ```
 
    Conserva una copia verificada del dump y comprueba su restauración en una
@@ -124,25 +129,88 @@ la aplicación después de reabrir el acceso, detén los escritores y respalda
 el estado actual. Acuerda cómo reconciliar esos datos en una base de prueba
 antes de hacer cualquier downgrade o recuperar el dump anterior.
 
-Para revertir durante el corte, detén `gateway`, `frontend` y `backend`.
-Ejecuta los comandos con la imagen **nueva**, manteniendo PostgreSQL arriba.
-Si Alembic ya está en `7a1f2c3d4e5f` tras un fallo transaccional, confirma
-igualmente los totales y pasa al arranque con las imágenes previas.
+Para revertir durante el corte, detén también cualquier escritor externo.
+Ejecuta este bloque con Bash, desde el proyecto Compose con la imagen nueva
+configurada y PostgreSQL en marcha. Exporta antes `BACKUP_DIR` con la ruta
+privada que contiene `totals.before`. Si Alembic ya volvió a `7a1f2c3d4e5f`
+por un fallo transaccional, el bloque comprueba los totales y prepara el
+arranque anterior.
 
-```sh
+**Rota `SESSION_SECRET_KEY` en cada vuelta atrás o reinstalación.** Al bajar
+se elimina `session_version` y una nueva subida inicializa el contador.
+Reutilizar una clave anterior puede reactivar sesiones revocadas. Este
+bloque crea una clave nueva en un archivo privado y muestra solo su ruta.
+[Generación aleatoria con OpenSSL](https://docs.openssl.org/3.5/man1/openssl-rand/).
+
+```bash
+set -euo pipefail
+umask 077
+backup_dir=${BACKUP_DIR:?Indica la ruta del respaldo previo}
+test -r "$backup_dir/totals.before"
+
+query() {
+  docker compose exec -T postgres sh -ec \
+    'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' \
+    sh "$1"
+}
+
+totals_sql='SELECT COUNT(*), SUM(amount), SUM(payflow_gross_amount), SUM(payflow_full_net_amount) FROM transactions GROUP BY GROUPING SETS ((), (payflow_role)) ORDER BY GROUPING(payflow_role), payflow_role'
 docker compose stop gateway frontend backend
-docker compose run --rm --no-deps backend alembic current
-test "$(pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT (SELECT COUNT(*) FROM agent_batches) + (SELECT COUNT(*) FROM agent_tokens) + (SELECT COUNT(*) FROM agent_bank_lines)"')" = 0
-docker compose run --rm --no-deps backend alembic downgrade 7a1f2c3d4e5f
-docker compose run --rm --no-deps backend alembic current
-totals > "$backup_dir/totals.rollback"
+current_revision=$(query 'SELECT version_num FROM alembic_version')
+agent_tables=$(query "SELECT
+  (to_regclass('agent_batches') IS NOT NULL)::int +
+  (to_regclass('agent_tokens') IS NOT NULL)::int +
+  (to_regclass('agent_bank_lines') IS NOT NULL)::int")
+
+case "$current_revision" in
+  7a1f2c3d4e5f)
+    if [[ "$agent_tables" != 0 ]]; then
+      printf '%s\n' 'Hay tablas del agente en una revisión que no las reconoce.' >&2
+      exit 1
+    fi
+    ;;
+  893e654a2e8b)
+    if [[ "$agent_tables" != 3 ]]; then
+      printf '%s\n' 'El esquema del agente está incompleto.' >&2
+      exit 1
+    fi
+    has_agent_data=$(query 'SELECT EXISTS (SELECT 1 FROM agent_batches)
+      OR EXISTS (SELECT 1 FROM agent_tokens)
+      OR EXISTS (SELECT 1 FROM agent_bank_lines)')
+    if [[ "$has_agent_data" != f ]]; then
+      printf '%s\n' 'Hay datos del agente. Detén la vuelta atrás y revisa cómo conservarlos.' >&2
+      exit 1
+    fi
+    ;;
+  *)
+    printf '%s\n' 'Revisión inesperada. Comprueba el destino y el historial antes de continuar.' >&2
+    exit 1
+    ;;
+esac
+
+query "$totals_sql" > "$backup_dir/totals.rollback"
 diff -u "$backup_dir/totals.before" "$backup_dir/totals.rollback"
+
+session_secret_file=$(mktemp "$backup_dir/session-secret.rollback.XXXXXXXX")
+openssl rand -hex 48 > "$session_secret_file"
+if [[ "$current_revision" == 893e654a2e8b ]]; then
+  docker compose run --rm --no-deps backend alembic downgrade 7a1f2c3d4e5f
+fi
+test "$(query 'SELECT version_num FROM alembic_version')" = 7a1f2c3d4e5f
+query "$totals_sql" > "$backup_dir/totals.rollback"
+diff -u "$backup_dir/totals.before" "$backup_dir/totals.rollback"
+printf 'Configura la nueva SESSION_SECRET_KEY con el secreto de %s antes de arrancar.\n' "$session_secret_file"
 ```
 
 Recupera la configuración previa de Compose y selecciona las etiquetas
 `ff-backend:before-integrada` y `ff-frontend:before-integrada` en sus
-servicios. Arranca esos servicios con `docker compose up -d --no-deps --no-build backend frontend`,
-revisa su salud y arranca `gateway`. Comprueba la contraseña y los totales.
+servicios. **Antes de arrancar el backend**, sustituye su valor efectivo de
+`SESSION_SECRET_KEY` por el secreto recién generado. Aplica la rotación
+también a los servicios que firman o validan sus sesiones. Para una
+reinstalación posterior usa una nueva clave y evita restaurar claves de
+sesión de copias anteriores. Arranca `backend` y `frontend` con
+`docker compose up -d --no-deps --no-build backend frontend`, revisa su
+salud y arranca `gateway`. Comprueba la contraseña y los totales.
 Restaurar el dump es el recurso si falla la vuelta atrás o los totales no
 cuadran. Restaura primero en una base PostgreSQL 18 vacía y separada con
 `pg_restore --exit-on-error --single-transaction --dbname BASE_DE_RECUPERACION`,

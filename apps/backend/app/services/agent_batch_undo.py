@@ -66,18 +66,20 @@ def undo_batch(
     if conflicts and not payload.force:
         raise HTTPException(409, {"code": "undo_conflict", "items": conflicts})
 
+    restored_line_count = 0
     for line_id, original_batch_id in batch.changes.get("reassigned_lines", {}).items():
         line = db.get(AgentBankLine, UUID(line_id))
         if line is not None and line.batch_id == batch.id:
             line.batch_id = UUID(original_batch_id)
             line.transaction_id = None
             line.ignored_reason = None
+            restored_line_count += 1
     db.flush()
     db.execute(delete(AgentBankLine).where(AgentBankLine.batch_id == batch.id))
     result = UndoBatchResponse(
         id=batch_id,
         state="dry_run" if payload.dry_run else "undone",
-        removed_bank_lines=line_count,
+        removed_bank_lines=line_count - restored_line_count,
         removed_movements=0,
         restored_movements=0,
         removed_budgets=0,
