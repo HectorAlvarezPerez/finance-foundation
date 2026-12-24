@@ -1,14 +1,17 @@
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from conftest import TestingSessionLocal
 from sqlalchemy import func, select
 
-from app.models.agent import AgentBankLine, AgentBatch
+from app.core.agent_tokens import generate_agent_token, hash_agent_token
+from app.models.agent import AgentBankLine, AgentBatch, AgentToken
 from app.models.budget import Budget
 from app.models.transaction import Transaction
+from app.models.user import User
 
 ROUTE = "/api/v1/agent-batches"
 
@@ -459,7 +462,9 @@ def test_should_accept_a_manual_movement_when_the_batch_has_no_statement(batch_a
     assert database_counts() == (1, 0, 0, 1)
 
 
-def test_should_enforce_token_ownership_when_reading_and_undoing_batches(batch_api, agent_headers):
+def test_should_allow_replacement_write_tokens_when_undoing_the_owners_batch(
+    batch_api, agent_headers
+):
     payload = make_batch(batch_api)
     read = agent_headers(scope="read")
     other_writer = agent_headers()
@@ -468,8 +473,23 @@ def test_should_enforce_token_ownership_when_reading_and_undoing_batches(batch_a
     assert batch_api.post(payload).status_code == 200
     assert batch_api.get(payload["id"], headers=read).status_code == 200
     assert batch_api.undo(payload["id"], headers=read).status_code == 403
-    assert batch_api.undo(payload["id"], headers=other_writer).status_code == 403
     assert batch_api.post(payload, headers=other_writer).status_code == 409
+    with TestingSessionLocal() as db:
+        original = db.scalars(
+            select(AgentToken).where(
+                AgentToken.token_hash
+                == hash_agent_token(batch_api.headers["Authorization"].split()[1])
+            )
+        ).one()
+        original.revoked_at = datetime.now(UTC)
+        db.commit()
+    assert batch_api.undo(payload["id"]).status_code == 401
+    assert batch_api.undo(payload["id"], headers=other_writer).status_code == 200
+    with TestingSessionLocal() as db:
+        stored = db.scalars(select(AgentBatch)).one()
+        replacement = db.get(AgentToken, UUID(stored.changes["undo_token_id"]))
+        assert replacement is not None
+        assert replacement.token_hash == hash_agent_token(other_writer["Authorization"].split()[1])
 
 
 @pytest.mark.parametrize(
@@ -527,3 +547,396 @@ def test_should_accept_a_refund_when_a_manual_movement_has_an_explicit_baseline(
     assert batch_api.undo(payload["id"]).status_code == 200
     with TestingSessionLocal() as db:
         assert db.scalars(select(Transaction)).one().amount == Decimal("-15.00")
+
+
+@pytest.mark.parametrize("change", ["bank_id", "description", "missing_occurrence"])
+def test_should_reject_an_incomplete_statement_when_a_stored_line_is_missing(batch_api, change):
+    original = make_batch(batch_api)
+    if change == "missing_occurrence":
+        original["bank_lines"].append({**original["bank_lines"][0], "ref": "b"})
+        original["transactions"].append({**original["transactions"][0], "line_refs": ["b"]})
+        original["statement"]["closing_balance"] = "980.00"
+    assert batch_api.post(original).status_code == 200
+    updated = deepcopy(original)
+    updated["id"] = str(uuid4())
+    if change == "missing_occurrence":
+        updated["bank_lines"].pop()
+        updated["transactions"].pop()
+        updated["statement"]["closing_balance"] = "990.00"
+    else:
+        updated["bank_lines"][0][change] = "Bank supplied correction"
+    response = batch_api.post(updated)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "statement_missing_known_lines"
+
+
+def test_should_warn_when_the_opening_balance_cannot_be_explained(batch_api):
+    result = batch_api.post(make_batch(batch_api))
+    assert result.status_code == 200, result.text
+    assert any("Opening balance gap" in note for note in result.json()["summary"]["warnings"])
+
+
+def test_should_warn_when_the_closing_gap_is_not_explained_by_the_opening_gap(batch_api):
+    payload = make_batch(batch_api)
+    batch_api.transaction(payload["statement"]["account_id"], "77.00")
+    result = batch_api.post(payload)
+    assert result.status_code == 200, result.text
+    assert any("Closing balance gap" in note for note in result.json()["summary"]["warnings"])
+
+
+def test_should_detect_and_pair_a_destination_leg_when_it_already_has_bank_lines(batch_api):
+    transfer = make_batch(batch_api)
+    destination = make_batch(batch_api)
+    destination["statement"]["closing_balance"] = "1010.00"
+    destination["bank_lines"][0]["amount"] = "10.00"
+    destination["transactions"][0]["amount"] = "10.00"
+    recorded = batch_api.post(destination)
+    assert recorded.status_code == 200
+    candidate = recorded.json()["summary"]["bank_lines"][0]["transaction_id"]
+    move = transfer["transactions"][0]
+    move["transfer_account_id"] = destination["statement"]["account_id"]
+
+    duplicate = batch_api.post(transfer)
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["detail"]["transaction_ids"] == [candidate]
+    move["transfer_transaction_id"] = candidate
+    applied = batch_api.post(transfer)
+    assert applied.status_code == 200, applied.text
+    assert database_counts() == (2, 2, 0, 2)
+    with TestingSessionLocal() as db:
+        groups = list(db.scalars(select(Transaction.transfer_group_id)))
+        assert groups[0] is not None and groups[0] == groups[1]
+    assert batch_api.undo(transfer["id"]).status_code == 200
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(Transaction)).one().transfer_group_id is None
+
+
+def test_should_require_a_statement_when_a_batch_contains_bank_lines(batch_api):
+    payload = make_batch(batch_api)
+    payload["account_id"] = payload.pop("statement")["account_id"]
+    response = batch_api.post(payload)
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.parametrize("resolution", ["create", "ignore"])
+def test_should_recover_a_bank_line_when_its_movement_was_deleted(batch_api, client, resolution):
+    payload = make_batch(batch_api)
+    result = batch_api.post(payload)
+    movement = result.json()["summary"]["bank_lines"][0]["transaction_id"]
+    assert (
+        client.delete(f"/api/v1/transactions/{movement}", headers=batch_api.session).status_code
+        == 204
+    )
+    payload["id"] = str(uuid4())
+    if resolution == "ignore":
+        payload["transactions"] = []
+        payload["ignored_lines"] = [{"ref": "a", "reason": "Synthetic correction"}]
+    result = batch_api.post(payload)
+    assert result.status_code == 200, result.text
+    assert result.json()["summary"]["bank_lines"][0]["status"] == (
+        "created" if resolution == "create" else "ignored"
+    )
+    assert any("deleted movement" in note for note in result.json()["summary"]["warnings"])
+    assert database_counts() == (int(resolution == "create"), 1, 0, 2)
+
+
+def test_should_find_an_unlinked_transfer_when_the_second_leg_posts_later(batch_api):
+    outgoing = make_batch(batch_api)
+    incoming = make_batch(batch_api)
+    outgoing["transactions"][0]["transfer_account_id"] = incoming["statement"]["account_id"]
+    assert batch_api.post(outgoing).status_code == 200
+    incoming["statement"]["closing_balance"] = "1010.00"
+    incoming["bank_lines"][0].update(date="2026-11-12", amount="10.00")
+    incoming["transactions"][0].update(date="2026-11-12", amount="10.00")
+    response = batch_api.post(incoming)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "possible_duplicate"
+
+
+def test_should_undo_a_budget_when_only_its_display_order_changed(batch_api):
+    payload = {
+        "id": str(uuid4()),
+        "dry_run": False,
+        "budgets": [{"category_id": batch_api.category(), "currency": "EUR", "amount": "43.00"}],
+    }
+    assert batch_api.post(payload).status_code == 200
+    with TestingSessionLocal() as db:
+        db.scalars(select(Budget)).one().position = 8
+        db.commit()
+    assert batch_api.undo(payload["id"]).status_code == 200
+
+
+def test_should_reject_a_changed_amount_when_attaching_an_already_known_line(batch_api):
+    original = make_batch(batch_api)
+    posted = batch_api.post(original)
+    transaction = posted.json()["summary"]["bank_lines"][0]["transaction_id"]
+    payload = {
+        **original,
+        "id": str(uuid4()),
+        "transactions": [
+            {
+                "action": "attach",
+                "transaction_id": transaction,
+                "amount": "-8.00",
+                "line_refs": ["a"],
+                "adjustment": {"amount": "2.00", "reason": "New request for a known line"},
+            }
+        ],
+    }
+    response = batch_api.post(payload)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "known_attachment_amount_changed"
+
+
+def test_should_lower_expenses_when_a_refund_is_attached_to_an_expense(batch_api):
+    original = make_batch(batch_api)
+    original["statement"]["to"] = "2026-11-10"
+    original["transactions"][0]["category_id"] = batch_api.category()
+    posted = batch_api.post(original)
+    transaction = posted.json()["summary"]["bank_lines"][0]["transaction_id"]
+    refund = make_batch(batch_api, original["statement"]["account_id"])
+    refund["statement"].update(
+        {"from": "2026-11-11", "opening_balance": "990.00", "closing_balance": "993.00"}
+    )
+    refund["bank_lines"][0].update(date="2026-11-12", amount="3.00")
+    refund["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": transaction,
+            "amount": "-7.00",
+            "line_refs": ["a"],
+        }
+    ]
+    response = batch_api.post(refund)
+    assert response.status_code == 200, response.text
+    summary = response.json()["summary"]
+    assert Decimal(summary["expenses"]) == Decimal("-3.00")
+    assert Decimal(summary["income"]) == 0
+
+
+def test_should_hide_foreign_resources_when_another_user_submits_their_ids(batch_api, client):
+    target = make_batch(batch_api)
+    account_id = target["statement"]["account_id"]
+    category_id = batch_api.category()
+    target["transactions"][0]["category_id"] = category_id
+    target["budgets"] = [{"category_id": category_id, "currency": "EUR", "amount": "40.00"}]
+    own = batch_api.post(target)
+    assert own.status_code == 200
+    movement_id = own.json()["summary"]["bank_lines"][0]["transaction_id"]
+    with TestingSessionLocal() as db:
+        email = "other@example.com"
+        user = User(name="Synthetic owner", email=email, auth_provider_user_id=str(uuid4()))
+        db.add(user)
+        db.flush()
+        user_id = user.id
+        token = generate_agent_token()
+        db.add(
+            AgentToken(
+                user_id=user_id,
+                name="Synthetic writer",
+                token_hash=hash_agent_token(token),
+                scope="write",
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+            )
+        )
+        db.commit()
+
+    other = {"Authorization": f"Bearer {token}"}
+    assert batch_api.get(target["id"], other).status_code == 404
+    assert batch_api.undo(target["id"], headers=other).status_code == 404
+    forged_account = make_batch(batch_api, account_id)
+    assert batch_api.post(forged_account, other).status_code == 422
+    response = client.post(
+        "/api/v1/accounts",
+        headers={"X-User-Id": str(user_id)},
+        json={"name": "Other account", "type": "checking", "currency": "EUR"},
+    )
+    assert response.status_code == 201
+    own_account = response.json()["id"]
+    forged_category = make_batch(batch_api, own_account)
+    forged_category["transactions"][0]["category_id"] = category_id
+    assert batch_api.post(forged_category, other).status_code == 422
+    assert (
+        batch_api.post({"id": str(uuid4()), "budgets": target["budgets"]}, other).status_code == 422
+    )
+    forged_movement = make_batch(batch_api, own_account)
+    forged_movement["transactions"] = [
+        {
+            "action": "link",
+            "transaction_id": movement_id,
+            "amount": "-10.00",
+            "line_refs": ["a"],
+        }
+    ]
+    assert batch_api.post(forged_movement, other).status_code == 422
+    assert database_counts() == (1, 1, 1, 1)
+
+
+def test_should_keep_line_identity_when_the_bank_id_is_stable_and_the_amount_changes(batch_api):
+    payload = make_batch(batch_api)
+    payload["bank_lines"][0]["bank_id"] = "bank-a"
+    assert batch_api.post(payload).status_code == 200
+    payload["id"] = str(uuid4())
+    payload["bank_lines"][0]["amount"] = "-11.00"
+    payload["statement"]["closing_balance"] = "989.00"
+    response = batch_api.post(payload)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "bank_line_changed"
+
+
+def test_should_reject_a_group_when_it_mixes_known_and_unbooked_lines(batch_api):
+    payload = make_batch(batch_api)
+    assert batch_api.post(payload).status_code == 200
+    payload["id"] = str(uuid4())
+    payload["statement"]["closing_balance"] = "983.00"
+    payload["bank_lines"].append(
+        {
+            "ref": "b",
+            "date": "2026-11-03",
+            "amount": "-7.00",
+            "description": "Synthetic second line",
+        }
+    )
+    payload["transactions"][0].update(amount="-17.00", line_refs=["a", "b"])
+    response = batch_api.post(payload)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "resolve_known_lines"
+
+
+def test_should_reject_a_line_when_its_date_is_outside_the_statement(batch_api):
+    payload = make_batch(batch_api)
+    payload["bank_lines"][0]["date"] = "2026-12-01"
+    response = batch_api.post(payload)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "bank_line_outside_statement"
+
+
+def test_should_reject_a_transfer_when_its_accounts_use_different_currencies(batch_api):
+    payload = make_batch(batch_api)
+    payload["transactions"][0]["transfer_account_id"] = batch_api.account(currency="USD")
+    assert batch_api.post(payload).status_code == 422
+    assert database_counts() == (0, 0, 0, 0)
+
+
+def test_should_ignore_an_unlinked_nontransfer_when_it_is_outside_the_duplicate_window(batch_api):
+    payload = make_batch(batch_api)
+    batch_api.transaction(payload["statement"]["account_id"], "-10.00")
+    payload["bank_lines"][0]["date"] = "2026-11-06"
+    payload["transactions"][0]["date"] = "2026-11-06"
+    result = batch_api.post(payload)
+    assert result.status_code == 200, result.text
+    assert database_counts() == (2, 1, 0, 1)
+
+
+def test_should_restore_the_previous_timestamp_when_undoing_an_attachment(batch_api):
+    payload = make_batch(batch_api)
+    account_id = payload["statement"]["account_id"]
+    movement_id = batch_api.transaction(account_id, "-15.00")
+    old_timestamp = datetime(2025, 1, 1)
+    with TestingSessionLocal() as db:
+        db.scalars(select(Transaction)).one().updated_at = old_timestamp
+        db.commit()
+    payload["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": movement_id,
+            "amount": "-25.00",
+            "line_refs": ["a"],
+            "adjustment": {"amount": "-15.00", "reason": "Baseline for synthetic movement"},
+        }
+    ]
+    assert batch_api.post(payload).status_code == 200
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(Transaction)).one().updated_at != old_timestamp
+    assert batch_api.undo(payload["id"]).status_code == 200
+    with TestingSessionLocal() as db:
+        assert db.scalars(select(Transaction)).one().updated_at == old_timestamp
+
+
+def test_should_allow_linking_and_undo_when_a_payflow_amount_stays_the_same(batch_api):
+    payload = make_batch(batch_api)
+    account_id = payload["statement"]["account_id"]
+    movement = batch_api.transaction(account_id, "-10.00")
+    with TestingSessionLocal() as db:
+        row = db.scalars(select(Transaction)).one()
+        row.payflow_role = "expense"
+        row.payflow_gross_amount = Decimal("22.00")
+        row.payflow_full_net_amount = Decimal("17.00")
+        db.commit()
+    payload["transactions"] = [
+        {
+            "action": "link",
+            "transaction_id": movement,
+            "amount": "-10.00",
+            "line_refs": ["a"],
+        }
+    ]
+    assert batch_api.post(payload).status_code == 200
+    assert batch_api.undo(payload["id"]).status_code == 200
+    with TestingSessionLocal() as db:
+        saved = db.scalars(select(Transaction)).one()
+        assert (saved.amount, saved.payflow_gross_amount, saved.payflow_full_net_amount) == (
+            Decimal("-10.00"),
+            Decimal("22.00"),
+            Decimal("17.00"),
+        )
+
+
+@pytest.mark.parametrize("role,amount", [("expense", "-10.00"), ("settlement", "10.00")])
+def test_should_refuse_attachment_and_forced_undo_when_the_target_is_payflow(
+    batch_api, role, amount
+):
+    payload = make_batch(batch_api)
+    payload["transactions"][0]["amount"] = amount
+    payload["bank_lines"][0]["amount"] = amount
+    payload["statement"]["to"] = "2026-11-03"
+    payload["statement"]["closing_balance"] = str(Decimal("1000.00") + Decimal(amount))
+    first = batch_api.post(payload)
+    assert first.status_code == 200
+    target = first.json()["summary"]["bank_lines"][0]["transaction_id"]
+    with TestingSessionLocal() as db:
+        row = db.scalars(select(Transaction)).one()
+        row.payflow_role = role
+        if role == "expense":
+            row.payflow_gross_amount = Decimal("22.00")
+            row.payflow_full_net_amount = Decimal("17.00")
+        db.commit()
+    attach = make_batch(batch_api, payload["statement"]["account_id"])
+    attach["statement"]["from"] = "2026-11-04"
+    attach["bank_lines"][0]["date"] = "2026-11-14"
+    attach["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": target,
+            "amount": "-20.00",
+            "line_refs": ["a"],
+        }
+    ]
+    for response in (batch_api.post(attach), batch_api.undo(payload["id"], force=True)):
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "payflow_read_only"
+    assert database_counts() == (1, 1, 0, 1)
+
+
+def test_should_log_only_database_error_metadata_when_a_batch_is_unavailable(
+    batch_api, monkeypatch, caplog
+):
+    from sqlalchemy.exc import OperationalError
+
+    from app.api.routes import agent_batches
+
+    class TestConnectionFailure(Exception):
+        sqlstate = "08006"
+
+    def unavailable(*_args):
+        raise OperationalError(
+            "TEST_PRIVATE_SQL", {"input": "TEST_PRIVATE_PARAMETER"}, TestConnectionFailure()
+        )
+
+    monkeypatch.setattr(agent_batches, "apply_batch", unavailable)
+    response = batch_api.post(make_batch(batch_api))
+    assert response.status_code == 503
+    assert "class=TestConnectionFailure sqlstate=08006" in caplog.text
+    for private_marker in ("TEST_PRIVATE_SQL", "TEST_PRIVATE_PARAMETER"):
+        assert private_marker not in caplog.text
+        assert private_marker not in response.text

@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.account import Account
@@ -57,8 +57,10 @@ class BatchLines:
             )
         }
         self.known = {ref: existing[key] for ref, key in self.keys.items() if key in existing}
+        self.pending: dict[str, AgentBankLine] = {}
+        self.reassigned: dict[str, str] = {}
         self.results: dict[str, LineResult] = {}
-        for ref, stored in self.known.items():
+        for ref, stored in list(self.known.items()):
             line = self.lines[ref]
             if (
                 line.date != stored.date
@@ -71,6 +73,9 @@ class BatchLines:
                     409, {"code": "bank_line_changed", "line_number": self.numbers[ref]}
                 )
             if stored.ignored_reason is None:
+                if stored.transaction_id is None:
+                    self.pending[ref] = self.known.pop(ref)
+                    continue
                 movement = (
                     db.get(Transaction, stored.transaction_id) if stored.transaction_id else None
                 )
@@ -89,6 +94,30 @@ class BatchLines:
                 transaction_id=stored.transaction_id,
                 reason=stored.ignored_reason,
             )
+
+        statement = payload.statement
+        if statement is not None:
+            missing = db.scalars(
+                select(AgentBankLine.id).where(
+                    AgentBankLine.account_id == account.id,
+                    AgentBankLine.date.between(statement.date_from, statement.date_to),
+                    AgentBankLine.external_id.not_in(self.keys.values()),
+                    or_(
+                        AgentBankLine.transaction_id.is_not(None),
+                        AgentBankLine.ignored_reason.is_not(None),
+                    ),
+                )
+            ).all()
+            if missing:
+                raise HTTPException(
+                    409,
+                    {
+                        "code": "statement_missing_known_lines",
+                        "count": len(missing),
+                        "message": "Include previously recorded bank lines in the statement period "
+                        "using their original identifiers",
+                    },
+                )
 
     @staticmethod
     def validate_assignments(payload: AgentBatchRequest) -> None:
@@ -140,20 +169,27 @@ class BatchLines:
         if ref in self.known:
             return
         line = self.lines[ref]
-        self.db.add(
-            AgentBankLine(
-                batch_id=self.payload.id,
-                account_id=self.account.id,
-                external_id=self.keys[ref],
-                transaction_id=transaction_id,
-                bank_id=line.bank_id,
-                date=line.date,
-                currency=self.account.currency,
-                amount=line.amount,
-                description=line.description,
-                ignored_reason=reason,
+        pending = self.pending.get(ref)
+        if pending is None:
+            self.db.add(
+                AgentBankLine(
+                    batch_id=self.payload.id,
+                    account_id=self.account.id,
+                    external_id=self.keys[ref],
+                    transaction_id=transaction_id,
+                    bank_id=line.bank_id,
+                    date=line.date,
+                    currency=self.account.currency,
+                    amount=line.amount,
+                    description=line.description,
+                    ignored_reason=reason,
+                )
             )
-        )
+        else:
+            self.reassigned[str(pending.id)] = str(pending.batch_id)
+            pending.batch_id = self.payload.id
+            pending.transaction_id = transaction_id
+            pending.ignored_reason = reason
         self.results[ref] = LineResult(
             ref=ref,
             transaction_id=transaction_id,

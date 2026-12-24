@@ -2582,6 +2582,18 @@
               }
             ],
             "title": "Transfer Account Id"
+          },
+          "transfer_transaction_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Transaction Id"
           }
         },
         "required": [

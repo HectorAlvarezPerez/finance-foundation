@@ -22,7 +22,7 @@ def upgrade() -> None:
             "user_id", sa.Uuid(), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
         ),
         sa.Column("name", sa.String(120), nullable=False),
-        sa.Column("token_hash", sa.String(64), unique=True, nullable=False),
+        sa.Column("token_hash", sa.String(64), nullable=False),
         sa.Column("scope", sa.String(5), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("revoked_at", sa.DateTime(timezone=True)),
@@ -31,6 +31,7 @@ def upgrade() -> None:
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),
         sa.CheckConstraint("scope IN ('read', 'write')", name="ck_agent_tokens_scope"),
+        sa.UniqueConstraint("token_hash", name="uq_agent_tokens_token_hash"),
     )
     op.create_index("ix_agent_tokens_user_id", "agent_tokens", ["user_id"])
     op.create_table(
@@ -50,20 +51,29 @@ def upgrade() -> None:
         sa.Column("undone_at", sa.DateTime(timezone=True)),
     )
     op.create_index("ix_agent_batches_token_id", "agent_batches", ["token_id"])
-    # Inline nullable reference keeps SQLite's upgrade additive as well.
-    op.add_column(
-        "transactions",
-        sa.Column(
-            "batch_id",
-            sa.Uuid(),
-            sa.ForeignKey(
-                "agent_batches.id",
-                name="fk_transactions_batch_id_agent_batches",
+    if op.get_context().dialect.name == "sqlite":
+        with op.batch_alter_table("transactions") as batch:
+            batch.add_column(sa.Column("batch_id", sa.Uuid()))
+            batch.create_foreign_key(
+                "fk_transactions_batch_id_agent_batches",
+                "agent_batches",
+                ["batch_id"],
+                ["id"],
                 ondelete="SET NULL",
+            )
+    else:
+        op.add_column(
+            "transactions",
+            sa.Column(
+                "batch_id",
+                sa.Uuid(),
+                sa.ForeignKey(
+                    "agent_batches.id",
+                    name="fk_transactions_batch_id_agent_batches",
+                    ondelete="SET NULL",
+                ),
             ),
-        ),
-        inline_references=True,
-    )
+        )
     op.create_index("ix_transactions_batch_id", "transactions", ["batch_id"])
     op.create_table(
         "agent_bank_lines",
@@ -100,8 +110,7 @@ def downgrade() -> None:
     op.drop_table("agent_bank_lines")
     with op.batch_alter_table("transactions") as batch:
         batch.drop_index("ix_transactions_batch_id")
-        if op.get_context().dialect.name != "sqlite":
-            batch.drop_constraint("fk_transactions_batch_id_agent_batches", type_="foreignkey")
+        batch.drop_constraint("fk_transactions_batch_id_agent_batches", type_="foreignkey")
         batch.drop_column("batch_id")
     op.drop_table("agent_batches")
     op.drop_table("agent_tokens")

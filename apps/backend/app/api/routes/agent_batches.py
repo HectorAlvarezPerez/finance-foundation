@@ -1,9 +1,10 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.routing import APIRoute
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 
 from app.api.agent_auth import AgentReader, AgentWriter
 from app.api.deps import DBSession
@@ -15,6 +16,8 @@ from app.schemas.agent_batches import (
 )
 from app.services.agent_batch_service import apply_batch, read_batch
 from app.services.agent_batch_undo import undo_batch
+
+logger = logging.getLogger(__name__)
 
 # These locations come from the contract. Unknown keys in invalid payloads can
 # themselves contain sensitive data, just like Pydantic's input and ctx fields.
@@ -51,6 +54,7 @@ _PUBLIC_FIELDS = {
     "line_refs",
     "category_id",
     "transfer_account_id",
+    "transfer_transaction_id",
     "notes",
     "adjustment",
     "reason",
@@ -85,7 +89,13 @@ class AgentBatchRoute(APIRoute):
                 raise HTTPException(500, "Invalid batch response") from None
             except IntegrityError:
                 raise HTTPException(409, "Batch conflicts with an existing record") from None
-            except SQLAlchemyError:
+            except SQLAlchemyError as exc:
+                original = exc.orig if isinstance(exc, DBAPIError) else exc
+                logger.warning(
+                    "Agent batch database failure class=%s sqlstate=%s",
+                    type(original).__name__,
+                    getattr(original, "sqlstate", None),
+                )
                 raise HTTPException(503, "Batch database operation failed") from None
 
         return handle

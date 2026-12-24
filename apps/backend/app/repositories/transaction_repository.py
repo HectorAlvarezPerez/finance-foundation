@@ -75,7 +75,8 @@ class TransactionRepository:
         }
         sort_column = sort_map.get(sort_by, Transaction.date)
         statement = statement.order_by(
-            sort_column.asc() if sort_order == "asc" else sort_column.desc()
+            sort_column.asc() if sort_order == "asc" else sort_column.desc(),
+            Transaction.id.asc(),
         )
         statement = statement.limit(limit).offset(offset)
 

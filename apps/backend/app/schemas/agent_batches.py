@@ -93,6 +93,7 @@ class NewMovement(BatchInput):
     line_refs: list[LineRef] = Field(default_factory=list, max_length=500)
     category_id: UUID | None = None
     transfer_account_id: UUID | None = None
+    transfer_transaction_id: UUID | None = None
     notes: str | None = Field(default=None, max_length=4000, pattern=_NO_NULL)
     adjustment: Adjustment | None = None
 

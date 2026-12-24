@@ -4,9 +4,10 @@ from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
+from alembic.config import Config
+from sqlalchemy.exc import IntegrityError
 
 from alembic import command
-from alembic.config import Config
 from app.core.config import settings
 
 PAYFLOW = "7a1f2c3d4e5f"
@@ -69,7 +70,7 @@ def test_should_preserve_existing_rows_when_adding_payflow_schema(tmp_path, monk
             None,
             None,
         )
-        with pytest.raises(sa.exc.IntegrityError):
+        with pytest.raises(IntegrityError):
             conn.execute(
                 upgraded.update().values(
                     payflow_role="expense",

@@ -114,3 +114,19 @@ def test_should_store_only_the_hash_when_a_token_is_created(user_id, tmp_path, c
         db.rollback()
         assert db.query(AgentToken).count() == 1
         assert target.read_text().strip() == token
+
+
+def test_should_honor_session_revocation_when_a_browser_reads_an_agent_enabled_route(
+    client, user_id, monkeypatch
+):
+    from app.models.user import User
+
+    monkeypatch.setattr(settings, "allow_dev_user_header", False)
+    cookie = {"Cookie": f"{settings.session_cookie_name}={create_session_token(user_id, 0)}"}
+    assert client.get("/api/v1/accounts", headers=cookie).status_code == 200
+    with TestingSessionLocal() as db:
+        user = db.get(User, user_id)
+        assert user is not None
+        user.session_version += 1
+        db.commit()
+    assert client.get("/api/v1/accounts", headers=cookie).status_code == 401

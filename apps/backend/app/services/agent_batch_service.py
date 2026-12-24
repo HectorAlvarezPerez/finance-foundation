@@ -36,12 +36,11 @@ from app.schemas.agent_batches import (
     Reconciliation,
     Statement,
 )
-from app.schemas.budgets import BudgetRead
-from app.schemas.transactions import TransactionRead
 from app.services.agent_batch_lines import BatchLines
 from app.services.categorization_rule_service import match_rule_category
 
 ZERO = Decimal("0.00")
+TRANSFER_MATCH_DAYS = 14
 Change = dict[str, Any]
 
 
@@ -61,8 +60,31 @@ def _payload_hash(payload: AgentBatchRequest) -> str:
 
 
 def snapshot(row: Transaction | Budget) -> dict[str, Any]:
-    model = TransactionRead if isinstance(row, Transaction) else BudgetRead
-    return model.model_validate(row).model_dump(mode="json")
+    values = {
+        "id": str(row.id),
+        "category_id": str(row.category_id) if row.category_id else None,
+        "amount": str(row.amount),
+        "currency": row.currency,
+        "created_at": as_utc(row.created_at).isoformat(),
+        "updated_at": as_utc(row.updated_at).isoformat(),
+    }
+    if isinstance(row, Budget):
+        return {**values, "period_type": row.period_type.value}
+    return {
+        **values,
+        "account_id": str(row.account_id),
+        "date": row.date.isoformat(),
+        "description": row.description,
+        "notes": row.notes,
+        "transfer_group_id": str(row.transfer_group_id) if row.transfer_group_id else None,
+        "payflow_role": row.payflow_role,
+        "payflow_gross_amount": (
+            str(row.payflow_gross_amount) if row.payflow_gross_amount is not None else None
+        ),
+        "payflow_full_net_amount": (
+            str(row.payflow_full_net_amount) if row.payflow_full_net_amount is not None else None
+        ),
+    }
 
 
 def require_mutable_movement(row: Transaction) -> None:
@@ -129,6 +151,7 @@ def apply_batch(db: Session, actor: AgentActor, payload: AgentBatchRequest) -> A
     batch.changes = {
         "rows": applied.changes,
         "bank_line_count": sum(line.status != "known" for line in applied.summary.bank_lines),
+        "reassigned_lines": applied.reassigned_lines,
     }
 
     if payload.dry_run:
@@ -150,11 +173,14 @@ class BatchApplication:
         self.budgets = BudgetRepository(db)
         self.summary = BatchSummary()
         self.changes: list[Change] = []
+        self.reassigned_lines: dict[str, str] = {}
         self._changed_targets: set[UUID] = set()
 
     def run(self) -> None:
         statement = self.payload.statement
         account_id = self.payload.account_id
+        if self.payload.bank_lines and statement is None:
+            raise HTTPException(422, "Bank lines require a statement")
         if statement is not None:
             if account_id is not None and account_id != statement.account_id:
                 raise HTTPException(422, "Statement account differs from batch account")
@@ -188,6 +214,8 @@ class BatchApplication:
         self.summary.currency = account.currency
         reconciliation = self._reconcile(account, statement) if statement is not None else None
         lines = BatchLines(self.db, self.payload, account)
+        if lines.pending:
+            self.summary.warnings.append("Review bank lines recovered from a deleted movement")
         for index, movement in enumerate(self.payload.transactions):
             target = None if isinstance(movement, NewMovement) else movement.transaction_id
             raw_total = sum((lines.lines[ref].amount for ref in movement.line_refs), ZERO)
@@ -219,17 +247,29 @@ class BatchApplication:
         for ignored in self.payload.ignored_lines:
             lines.save(ignored.ref, "ignored", reason=ignored.reason)
         self.db.flush()
+        self.reassigned_lines = lines.reassigned
 
         self.summary.bank_lines = [lines.results[line.ref] for line in self.payload.bank_lines]
         if statement is not None and reconciliation is not None:
             app_open = self._balance(account.id, statement.date_from - timedelta(days=1))
             app_close = self._balance(account.id, statement.date_to)
+            opening_gap = app_open - statement.opening_balance
+            closing_gap = app_close - statement.closing_balance
+            if opening_gap != ZERO:
+                self.summary.warnings.append("Opening balance gap remains after this batch")
+            ignored_total = sum(
+                (lines.lines[line.ref].amount for line in self.payload.ignored_lines), ZERO
+            )
+            if closing_gap - opening_gap != self.summary.adjustment_effect - ignored_total:
+                self.summary.warnings.append(
+                    "Closing balance gap differs from the opening gap and explained adjustments"
+                )
             self.summary.reconciliation = reconciliation.model_copy(
                 update={
                     "app_open_after": app_open,
                     "app_close_after": app_close,
-                    "opening_gap_after": app_open - statement.opening_balance,
-                    "closing_gap_after": app_close - statement.closing_balance,
+                    "opening_gap_after": opening_gap,
+                    "closing_gap_after": closing_gap,
                 }
             )
 
@@ -314,6 +354,7 @@ class BatchApplication:
         lines: BatchLines,
     ) -> Transaction:
         transfer = accounts.get(draft.transfer_account_id) if draft.transfer_account_id else None
+        opposite = None
         if transfer is not None and (
             transfer.id == account.id
             or transfer.currency != account.currency
@@ -327,8 +368,36 @@ class BatchApplication:
                 "Transfers require distinct accounts in one currency, a "
                 "nonzero amount, at most one bank line and no category or adjustment",
             )
+        if draft.transfer_transaction_id is not None:
+            if transfer is None:
+                raise HTTPException(422, "An existing transfer leg requires a destination account")
+            opposite = self.db.scalar(
+                select(Transaction)
+                .where(
+                    Transaction.id == draft.transfer_transaction_id,
+                    Transaction.user_id == self.user_id,
+                    Transaction.account_id == transfer.id,
+                    Transaction.currency == transfer.currency,
+                    Transaction.amount == -draft.amount,
+                    Transaction.category_id.is_(None),
+                    Transaction.transfer_group_id.is_(None),
+                )
+                .with_for_update()
+            )
+            if opposite is None or opposite.id in self._changed_targets:
+                raise HTTPException(
+                    409,
+                    "Destination leg must be unpaired, uncategorized and of the opposite amount",
+                )
+            require_mutable_movement(opposite)
+            self._changed_targets.add(opposite.id)
         if draft.action == "check":
-            self._check_legacy_duplicates(draft, account.id, lines)
+            self._check_legacy_duplicates(
+                draft,
+                account.id,
+                lines,
+                transfer.id if transfer is not None and opposite is None else None,
+            )
 
         category_id = draft.category_id
         if transfer is None and category_id is None:
@@ -354,16 +423,30 @@ class BatchApplication:
         )
         self.changes.append({"kind": "transaction", "before": None, "after": snapshot(row)})
         if transfer is not None:
-            other = self.movements.create(
-                user_id=self.user_id,
-                payload={
-                    **common,
-                    "account_id": transfer.id,
-                    "amount": -draft.amount,
-                },
-            )
-            self.changes.append({"kind": "transaction", "before": None, "after": snapshot(other)})
-            self.summary.created_transfer_legs += 2
+            self.summary.created_transfer_legs += 1
+            if opposite is None:
+                opposite = self.movements.create(
+                    user_id=self.user_id,
+                    payload={**common, "account_id": transfer.id, "amount": -draft.amount},
+                )
+                self.changes.append(
+                    {"kind": "transaction", "before": None, "after": snapshot(opposite)}
+                )
+                self.summary.created_transfer_legs += 1
+            else:
+                before = snapshot(opposite)
+                self.movements.update(
+                    opposite, payload={"transfer_group_id": row.transfer_group_id}
+                )
+                self.changes.append(
+                    {
+                        "kind": "transaction",
+                        "before": before,
+                        "after": snapshot(opposite),
+                        "action": "pair_transfer",
+                    }
+                )
+                self.summary.linked_movements += 1
         else:
             self.summary.created_movements += 1
             self._summarize_movement(row, category, draft.amount)
@@ -371,28 +454,46 @@ class BatchApplication:
         return row
 
     def _check_legacy_duplicates(
-        self, draft: NewMovement, account_id: UUID, lines: BatchLines
+        self,
+        draft: NewMovement,
+        account_id: UUID,
+        lines: BatchLines,
+        transfer_account_id: UUID | None,
     ) -> None:
         values = {(draft.date, draft.amount)}
         values.update((lines.lines[ref].date, lines.lines[ref].amount) for ref in draft.line_refs)
         candidates: set[UUID] = set()
         for day, amount in values:
+            nearby = Transaction.date.between(day - timedelta(days=3), day + timedelta(days=3))
+            transfer_window = Transaction.date.between(
+                day - timedelta(days=TRANSFER_MATCH_DAYS), day + timedelta(days=TRANSFER_MATCH_DAYS)
+            )
+            source_match = (
+                (Transaction.account_id == account_id)
+                & (Transaction.amount == amount)
+                & or_(nearby, (Transaction.transfer_group_id.is_not(None) & transfer_window))
+                & ~select(AgentBankLine.id)
+                .where(AgentBankLine.transaction_id == Transaction.id)
+                .exists()
+            )
+            match = source_match
+            if transfer_account_id is not None:
+                match = or_(
+                    source_match,
+                    (
+                        (Transaction.account_id == transfer_account_id)
+                        & (Transaction.amount == -amount)
+                        & transfer_window
+                    ),
+                )
             candidates.update(
                 self.db.scalars(
                     select(Transaction.id).where(
                         Transaction.user_id == self.user_id,
-                        Transaction.account_id == account_id,
-                        Transaction.amount == amount,
-                        Transaction.date.between(
-                            day - timedelta(days=min(day.toordinal() - 1, 3)),
-                            day + timedelta(days=min(date.max.toordinal() - day.toordinal(), 3)),
-                        ),
+                        match,
                         or_(
                             Transaction.batch_id.is_(None), Transaction.batch_id != self.payload.id
                         ),
-                        ~select(AgentBankLine.id)
-                        .where(AgentBankLine.transaction_id == Transaction.id)
-                        .exists(),
                     )
                 )
             )
@@ -406,6 +507,15 @@ class BatchApplication:
             )
 
     def _validate_known_attachment(self, draft: AttachMovement) -> None:
+        movement = self.db.get(Transaction, draft.transaction_id)
+        if movement is None or movement.amount != draft.amount:
+            raise HTTPException(
+                409,
+                {
+                    "code": "known_attachment_amount_changed",
+                    "message": "A known bank line cannot change the existing movement amount",
+                },
+            )
         raw = (
             self.db.scalar(
                 select(func.sum(AgentBankLine.amount)).where(
@@ -509,8 +619,14 @@ class BatchApplication:
     def _summarize_movement(
         self, row: Transaction, category: Category | None, delta: Decimal
     ) -> None:
-        self.summary.income += max(delta, ZERO)
-        self.summary.expenses += max(-delta, ZERO)
+        if category is not None and category.type == CategoryType.EXPENSE:
+            self.summary.expenses -= delta
+        elif category is not None and category.type == CategoryType.INCOME:
+            self.summary.income += delta
+        else:
+            previous = row.amount - delta
+            self.summary.income += max(row.amount, ZERO) - max(previous, ZERO)
+            self.summary.expenses += max(-row.amount, ZERO) - max(-previous, ZERO)
         if category is None:
             self.summary.uncategorized_movements += 1
         elif (category.type == CategoryType.EXPENSE and row.amount > ZERO) or (

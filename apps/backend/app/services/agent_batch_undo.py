@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.api.agent_auth import AgentActor
+from app.core.agent_tokens import as_utc
 from app.models.agent import AgentBankLine, AgentBatch, AgentToken
 from app.models.budget import Budget
 from app.models.transaction import Transaction
@@ -25,8 +26,6 @@ def undo_batch(
 ) -> UndoBatchResponse:
     lock_agent_writer(db, actor.user_id)
     batch = find_batch(db, actor.user_id, batch_id)
-    if batch.token_id != actor.token_id:
-        raise HTTPException(403, "Only the token that created a batch can undo it")
     if batch.undone_at is not None:
         result = UndoBatchResponse.model_validate(batch.changes["undo_result"])
         db.rollback()
@@ -47,7 +46,7 @@ def undo_batch(
             )
             .with_for_update()
         )
-        if row is None or snapshot(row) != after:
+        if row is None or not _matches_snapshot(row, after):
             conflicts.append({"kind": change["kind"], "id": after["id"]})
         if row is not None:
             if isinstance(row, Transaction) and change.get("action") != "link":
@@ -67,6 +66,13 @@ def undo_batch(
     if conflicts and not payload.force:
         raise HTTPException(409, {"code": "undo_conflict", "items": conflicts})
 
+    for line_id, original_batch_id in batch.changes.get("reassigned_lines", {}).items():
+        line = db.get(AgentBankLine, UUID(line_id))
+        if line is not None and line.batch_id == batch.id:
+            line.batch_id = UUID(original_batch_id)
+            line.transaction_id = None
+            line.ignored_reason = None
+    db.flush()
     db.execute(delete(AgentBankLine).where(AgentBankLine.batch_id == batch.id))
     result = UndoBatchResponse(
         id=batch_id,
@@ -86,11 +92,16 @@ def undo_batch(
             else:
                 result.removed_budgets += 1
         elif change.get("action") != "link":
-            row.amount = Decimal(before["amount"])
             if isinstance(row, Budget):
+                row.amount = Decimal(before["amount"])
                 row.currency = before["currency"]
                 result.restored_budgets += 1
             else:
+                if change.get("action") == "pair_transfer":
+                    old_group = before["transfer_group_id"]
+                    row.transfer_group_id = UUID(old_group) if old_group else None
+                else:
+                    row.amount = Decimal(before["amount"])
                 result.restored_movements += 1
             # Restore the previous version so earlier batches can also be undone in order.
             row.updated_at = datetime.fromisoformat(before["updated_at"])
@@ -100,17 +111,30 @@ def undo_batch(
         db.rollback()
     else:
         batch.undone_at = datetime.now(UTC)
-        batch.changes = {**batch.changes, "undo_result": result.model_dump(mode="json")}
+        batch.changes = {
+            **batch.changes,
+            "undo_token_id": str(actor.token_id),
+            "undo_result": result.model_dump(mode="json"),
+        }
         db.commit()
     return result
+
+
+def _matches_snapshot(row: Transaction | Budget, after: Change) -> bool:
+    current = snapshot(row)
+    if isinstance(row, Budget):
+        # Reordering a budget changes its position and may change its timestamp.
+        current.pop("updated_at")
+    for field in ("created_at", "updated_at"):
+        if field in current and field in after:
+            after = {**after, field: as_utc(datetime.fromisoformat(after[field])).isoformat()}
+    return all(after.get(field) == value for field, value in current.items())
 
 
 def _require_no_dependent_batches(
     db: Session, user_id: UUID, batch: AgentBatch, changes: list[Change]
 ) -> None:
     targets = {(change["kind"], change["after"]["id"]) for change in changes}
-    if not targets:
-        return
     newer_batches = db.scalars(
         select(AgentBatch)
         .join(AgentToken, AgentBatch.token_id == AgentToken.id)
@@ -123,7 +147,8 @@ def _require_no_dependent_batches(
     dependents = [
         str(newer.id)
         for newer in newer_batches
-        if any((row["kind"], row["after"]["id"]) in targets for row in newer.changes["rows"])
+        if str(batch.id) in newer.changes.get("reassigned_lines", {}).values()
+        or any((row["kind"], row["after"]["id"]) in targets for row in newer.changes["rows"])
     ]
     if dependents:
         raise HTTPException(409, {"code": "dependent_batches", "batch_ids": sorted(dependents)})

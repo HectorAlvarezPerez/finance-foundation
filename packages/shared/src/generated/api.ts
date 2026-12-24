@@ -1572,6 +1572,8 @@ export interface components {
             notes?: string | null;
             /** Transfer Account Id */
             transfer_account_id?: string | null;
+            /** Transfer Transaction Id */
+            transfer_transaction_id?: string | null;
         };
         /** PayflowMonthlyInsightRead */
         PayflowMonthlyInsightRead: {

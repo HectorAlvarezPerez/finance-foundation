@@ -31,6 +31,7 @@ class Account(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             AccountType,
             name="account_type",
             native_enum=False,
+            length=16,
             values_callable=enum_values,
         ),
         nullable=False,

@@ -116,9 +116,14 @@ def test_should_remove_the_session_and_user_when_the_account_is_deleted(client) 
     assert login.status_code == 401
 
 
-def test_should_reject_register_when_registration_is_disabled_by_default(client, monkeypatch):
+def test_should_reject_register_when_registration_is_disabled_by_default(
+    client, monkeypatch, tmp_path
+):
     monkeypatch.delenv("ALLOW_REGISTRATION", raising=False)
-    monkeypatch.setattr(settings, "allow_registration", Settings(_env_file=None).allow_registration)
+    with monkeypatch.context() as local_settings:
+        local_settings.chdir(tmp_path)
+        default = Settings().allow_registration
+    monkeypatch.setattr(settings, "allow_registration", default)
     response = client.post(
         "/api/v1/auth/register",
         json={
