@@ -3,6 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.repositories.categorization_rule_repository import CategorizationRuleRepository
 from app.repositories.category_repository import CategoryRepository
@@ -26,7 +27,7 @@ RuleServiceDep = Annotated[CategorizationRuleService, Depends(get_rule_service)]
 
 
 @router.get("", response_model=CategorizationRuleListResponse)
-def list_rules(user_id: CurrentUserId, service: RuleServiceDep) -> CategorizationRuleListResponse:
+def list_rules(user_id: ReadUserId, service: RuleServiceDep) -> CategorizationRuleListResponse:
     return service.list_rules(user_id=user_id)
 
 

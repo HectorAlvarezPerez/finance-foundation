@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.models.enums import CategoryType
 from app.repositories.category_repository import CategoryRepository
@@ -26,7 +27,7 @@ CategoryServiceDep = Annotated[CategoryService, Depends(get_category_service)]
 
 @router.get("", response_model=CategoryListResponse)
 def list_categories(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: CategoryServiceDep,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -57,7 +58,7 @@ def create_category(
 @router.get("/{category_id}", response_model=CategoryRead)
 def get_category(
     category_id: uuid.UUID,
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: CategoryServiceDep,
 ) -> CategoryRead:
     category = service.get_category(user_id=user_id, category_id=category_id)

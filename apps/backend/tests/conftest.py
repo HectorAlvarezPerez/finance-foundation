@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,10 +8,12 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.agent_tokens import generate_agent_token, hash_agent_token
 from app.core.config import settings
 from app.db.base import Base
 from app.db.session import enable_sqlite_foreign_keys, get_db
 from app.main import app
+from app.models.agent import AgentToken
 from app.models.user import User
 
 TEST_DATABASE_URL = "sqlite://"
@@ -76,3 +79,25 @@ def user_id() -> uuid.UUID:
         db.commit()
         db.refresh(user)
         return user.id
+
+
+@pytest.fixture
+def agent_headers(user_id):
+    def issue(scope="write", state="active"):
+        token = generate_agent_token()
+        now = datetime.now(UTC)
+        with TestingSessionLocal() as db:
+            db.add(
+                AgentToken(
+                    user_id=user_id,
+                    name="Test agent",
+                    token_hash=hash_agent_token(token),
+                    scope=scope,
+                    expires_at=now + timedelta(days=-1 if state == "expired" else 90),
+                    revoked_at=now if state == "revoked" else None,
+                )
+            )
+            db.commit()
+        return {"Authorization": f"Bearer {token}"}
+
+    return issue

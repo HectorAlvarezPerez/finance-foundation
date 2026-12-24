@@ -22,7 +22,7 @@ def check_sqlite_integrity(engine: Engine) -> None:
             )
 
 
-engine = create_engine(settings.database_url, future=True, pool_pre_ping=True)
+engine = create_engine(settings.database_url, future=True, pool_pre_ping=True, hide_parameters=True)
 if engine.dialect.name == "sqlite":
     event.listen(engine, "connect", enable_sqlite_foreign_keys)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, class_=Session)

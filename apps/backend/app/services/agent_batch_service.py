@@ -1,0 +1,584 @@
+import hashlib
+import json
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import Session
+
+from app.api.agent_auth import AgentActor
+from app.core.agent_tokens import as_utc
+from app.models.account import Account
+from app.models.agent import AgentBankLine, AgentBatch, AgentToken
+from app.models.budget import Budget
+from app.models.category import Category
+from app.models.enums import BudgetPeriodType, CategoryType
+from app.models.settings import Settings
+from app.models.transaction import Transaction
+from app.models.user import User
+from app.repositories.budget_repository import BudgetRepository
+from app.repositories.categorization_rule_repository import CategorizationRuleRepository
+from app.repositories.transaction_repository import TransactionRepository
+from app.schemas.agent_batches import (
+    Adjustment,
+    AdjustmentResult,
+    AgentBatchRequest,
+    AgentBatchResponse,
+    AttachMovement,
+    BatchSource,
+    BatchSummary,
+    BudgetResult,
+    LinkMovement,
+    NewMovement,
+    Reconciliation,
+    Statement,
+)
+from app.schemas.budgets import BudgetRead
+from app.schemas.transactions import TransactionRead
+from app.services.agent_batch_lines import BatchLines
+from app.services.categorization_rule_service import match_rule_category
+
+ZERO = Decimal("0.00")
+Change = dict[str, Any]
+
+
+def lock_agent_writer(db: Session, user_id: UUID) -> None:
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite has no SELECT FOR UPDATE. Reserve its writer before any reads.
+        db.execute(text("BEGIN IMMEDIATE"))
+    else:
+        db.execute(select(User.id).where(User.id == user_id).with_for_update()).scalar_one()
+
+
+def _payload_hash(payload: AgentBatchRequest) -> str:
+    data = payload.model_dump(mode="json", exclude={"dry_run"})
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def snapshot(row: Transaction | Budget) -> dict[str, Any]:
+    model = TransactionRead if isinstance(row, Transaction) else BudgetRead
+    return model.model_validate(row).model_dump(mode="json")
+
+
+def require_mutable_movement(row: Transaction) -> None:
+    if row.payflow_role is not None:
+        raise HTTPException(
+            409, {"code": "payflow_read_only", "message": "Payflow history is read-only"}
+        )
+
+
+def _batch_response(batch: AgentBatch) -> AgentBatchResponse:
+    return AgentBatchResponse(
+        id=batch.id,
+        state="undone" if batch.undone_at is not None else "committed",
+        source=BatchSource.model_validate(batch.source) if batch.source is not None else None,
+        created_at=as_utc(batch.created_at),
+        undone_at=as_utc(batch.undone_at) if batch.undone_at is not None else None,
+        summary=BatchSummary.model_validate(batch.summary),
+    )
+
+
+def find_batch(db: Session, user_id: UUID, batch_id: UUID) -> AgentBatch:
+    batch = db.scalar(
+        select(AgentBatch)
+        .join(AgentToken, AgentBatch.token_id == AgentToken.id)
+        .where(AgentBatch.id == batch_id, AgentToken.user_id == user_id)
+    )
+    if batch is None:
+        raise HTTPException(404, "Batch not found")
+    return batch
+
+
+def read_batch(db: Session, actor: AgentActor, batch_id: UUID) -> AgentBatchResponse:
+    return _batch_response(find_batch(db, actor.user_id, batch_id))
+
+
+def apply_batch(db: Session, actor: AgentActor, payload: AgentBatchRequest) -> AgentBatchResponse:
+    lock_agent_writer(db, actor.user_id)
+    digest = _payload_hash(payload)
+    previous = db.get(AgentBatch, payload.id)
+    if previous is not None:
+        if previous.token_id != actor.token_id or previous.payload_hash != digest:
+            raise HTTPException(409, "Batch ID already exists with different content or owner")
+        if previous.undone_at is not None:
+            raise HTTPException(409, "Batch was undone; use a new ID")
+        result = _batch_response(previous)
+        db.rollback()
+        return result
+
+    BatchLines.validate_assignments(payload)
+    batch = AgentBatch(
+        id=payload.id,
+        token_id=actor.token_id,
+        payload_hash=digest,
+        source=payload.source.model_dump(mode="json") if payload.source is not None else None,
+        summary={},
+        changes={},
+        created_at=datetime.now(UTC),
+    )
+    db.add(batch)
+    db.flush()
+    applied = BatchApplication(db, actor.user_id, payload)
+    applied.run()
+    batch.summary = applied.summary.model_dump(mode="json")
+    batch.changes = {
+        "rows": applied.changes,
+        "bank_line_count": sum(line.status != "known" for line in applied.summary.bank_lines),
+    }
+
+    if payload.dry_run:
+        db.rollback()
+        return AgentBatchResponse(
+            id=payload.id, state="dry_run", source=payload.source, summary=applied.summary
+        )
+    result = _batch_response(batch)
+    db.commit()
+    return result
+
+
+class BatchApplication:
+    def __init__(self, db: Session, user_id: UUID, payload: AgentBatchRequest) -> None:
+        self.db = db
+        self.user_id = user_id
+        self.payload = payload
+        self.movements = TransactionRepository(db)
+        self.budgets = BudgetRepository(db)
+        self.summary = BatchSummary()
+        self.changes: list[Change] = []
+        self._changed_targets: set[UUID] = set()
+
+    def run(self) -> None:
+        statement = self.payload.statement
+        account_id = self.payload.account_id
+        if statement is not None:
+            if account_id is not None and account_id != statement.account_id:
+                raise HTTPException(422, "Statement account differs from batch account")
+            account_id = statement.account_id
+        if account_id is not None:
+            self._apply_movements(account_id, statement)
+        elif self.payload.transactions or self.payload.bank_lines:
+            raise HTTPException(422, "Movements and bank lines require an account")
+        self._apply_budgets()
+
+    def _apply_movements(self, account_id: UUID, statement: Statement | None) -> None:
+        account_ids = {account_id} | {
+            movement.transfer_account_id
+            for movement in self.payload.transactions
+            if isinstance(movement, NewMovement) and movement.transfer_account_id is not None
+        }
+        accounts = {
+            row.id: row
+            for row in self.db.scalars(
+                select(Account)
+                .where(Account.user_id == self.user_id, Account.id.in_(account_ids))
+                .order_by(Account.id)
+                .with_for_update()
+            )
+        }
+        if accounts.keys() != account_ids:
+            raise HTTPException(422, "An account does not exist for the current user")
+
+        account = accounts[account_id]
+        self.summary.account_id = account_id
+        self.summary.currency = account.currency
+        reconciliation = self._reconcile(account, statement) if statement is not None else None
+        lines = BatchLines(self.db, self.payload, account)
+        for index, movement in enumerate(self.payload.transactions):
+            target = None if isinstance(movement, NewMovement) else movement.transaction_id
+            raw_total = sum((lines.lines[ref].amount for ref in movement.line_refs), ZERO)
+            try:
+                if isinstance(movement, (NewMovement, LinkMovement)):
+                    adjustment = movement.adjustment if isinstance(movement, NewMovement) else None
+                    self._validate_amount(
+                        movement.amount, raw_total, adjustment, bool(movement.line_refs)
+                    )
+                known = lines.already_booked(movement.line_refs, target)
+                if known:
+                    if isinstance(movement, AttachMovement):
+                        self._validate_known_attachment(movement)
+                    continue
+                if isinstance(movement, NewMovement):
+                    row = self._create_movement(movement, account, accounts, lines)
+                    disposition = "created"
+                else:
+                    row = self._link_or_attach(movement, account, raw_total)
+                    disposition = "linked" if isinstance(movement, LinkMovement) else "attached"
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail}
+                raise HTTPException(
+                    exc.status_code, {**detail, "movement_number": index + 1}
+                ) from None
+            for ref in movement.line_refs:
+                lines.save(ref, disposition, transaction_id=row.id)
+
+        for ignored in self.payload.ignored_lines:
+            lines.save(ignored.ref, "ignored", reason=ignored.reason)
+        self.db.flush()
+
+        self.summary.bank_lines = [lines.results[line.ref] for line in self.payload.bank_lines]
+        if statement is not None and reconciliation is not None:
+            app_open = self._balance(account.id, statement.date_from - timedelta(days=1))
+            app_close = self._balance(account.id, statement.date_to)
+            self.summary.reconciliation = reconciliation.model_copy(
+                update={
+                    "app_open_after": app_open,
+                    "app_close_after": app_close,
+                    "opening_gap_after": app_open - statement.opening_balance,
+                    "closing_gap_after": app_close - statement.closing_balance,
+                }
+            )
+
+    def _reconcile(self, account: Account, statement: Statement) -> Reconciliation:
+        if statement.date_from > statement.date_to:
+            raise HTTPException(422, "Statement start date is after its end date")
+        for index, line in enumerate(self.payload.bank_lines):
+            if not statement.date_from <= line.date <= statement.date_to:
+                raise HTTPException(
+                    422, {"code": "bank_line_outside_statement", "line_number": index + 1}
+                )
+        for movement in self.payload.transactions:
+            if isinstance(movement, NewMovement) and (
+                not movement.line_refs
+                or not statement.date_from <= movement.date <= statement.date_to
+            ):
+                raise HTTPException(422, "Statement movements need bank lines and a date in range")
+        total = sum((line.amount for line in self.payload.bank_lines), ZERO)
+        expected = statement.opening_balance + total
+        if expected != statement.closing_balance:
+            raise HTTPException(
+                422,
+                {
+                    "code": "statement_does_not_balance",
+                },
+            )
+
+        opening_date = statement.date_from - timedelta(days=1)
+        app_open = self._balance(account.id, opening_date)
+        app_close = self._balance(account.id, statement.date_to)
+        if statement.create_opening_balance:
+            if (
+                self.db.scalar(
+                    select(Transaction.id).where(Transaction.account_id == account.id).limit(1)
+                )
+                is not None
+            ):
+                raise HTTPException(409, "Opening balance requires an empty account")
+            if statement.opening_balance != ZERO:
+                row = self.movements.create(
+                    user_id=self.user_id,
+                    payload={
+                        "account_id": account.id,
+                        "date": opening_date,
+                        "amount": statement.opening_balance,
+                        "currency": account.currency,
+                        "description": "Saldo inicial",
+                        "batch_id": self.payload.id,
+                    },
+                )
+                self.changes.append({"kind": "transaction", "before": None, "after": snapshot(row)})
+                self.summary.created_movements += 1
+        return Reconciliation(
+            opening_balance=statement.opening_balance,
+            closing_balance=statement.closing_balance,
+            bank_line_total=total,
+            app_open_before=app_open,
+            app_open_after=app_open,
+            app_close_before=app_close,
+            app_close_after=app_close,
+            opening_gap_before=app_open - statement.opening_balance,
+            opening_gap_after=app_open - statement.opening_balance,
+            closing_gap_before=app_close - statement.closing_balance,
+            closing_gap_after=app_close - statement.closing_balance,
+        )
+
+    def _balance(self, account_id: UUID, through: date) -> Decimal:
+        return (
+            self.db.scalar(
+                select(func.sum(Transaction.amount)).where(
+                    Transaction.account_id == account_id, Transaction.date <= through
+                )
+            )
+            or ZERO
+        )
+
+    def _create_movement(
+        self,
+        draft: NewMovement,
+        account: Account,
+        accounts: dict[UUID, Account],
+        lines: BatchLines,
+    ) -> Transaction:
+        transfer = accounts.get(draft.transfer_account_id) if draft.transfer_account_id else None
+        if transfer is not None and (
+            transfer.id == account.id
+            or transfer.currency != account.currency
+            or draft.category_id is not None
+            or draft.adjustment is not None
+            or draft.amount == ZERO
+            or len(draft.line_refs) > 1
+        ):
+            raise HTTPException(
+                422,
+                "Transfers require distinct accounts in one currency, a "
+                "nonzero amount, at most one bank line and no category or adjustment",
+            )
+        if draft.action == "check":
+            self._check_legacy_duplicates(draft, account.id, lines)
+
+        category_id = draft.category_id
+        if transfer is None and category_id is None:
+            rules = CategorizationRuleRepository(self.db).list_for_user(user_id=self.user_id)
+            category_id = match_rule_category(rules, draft.description)
+        category = self._require_category(category_id) if category_id is not None else None
+        common = {
+            "category_id": category_id,
+            "date": draft.date,
+            "currency": account.currency,
+            "description": draft.description,
+            "notes": draft.notes,
+            "batch_id": self.payload.id,
+            "transfer_group_id": uuid4() if transfer is not None else None,
+        }
+        row = self.movements.create(
+            user_id=self.user_id,
+            payload={
+                **common,
+                "account_id": account.id,
+                "amount": draft.amount,
+            },
+        )
+        self.changes.append({"kind": "transaction", "before": None, "after": snapshot(row)})
+        if transfer is not None:
+            other = self.movements.create(
+                user_id=self.user_id,
+                payload={
+                    **common,
+                    "account_id": transfer.id,
+                    "amount": -draft.amount,
+                },
+            )
+            self.changes.append({"kind": "transaction", "before": None, "after": snapshot(other)})
+            self.summary.created_transfer_legs += 2
+        else:
+            self.summary.created_movements += 1
+            self._summarize_movement(row, category, draft.amount)
+            self._report_adjustment(row.id, draft.adjustment, previous=ZERO)
+        return row
+
+    def _check_legacy_duplicates(
+        self, draft: NewMovement, account_id: UUID, lines: BatchLines
+    ) -> None:
+        values = {(draft.date, draft.amount)}
+        values.update((lines.lines[ref].date, lines.lines[ref].amount) for ref in draft.line_refs)
+        candidates: set[UUID] = set()
+        for day, amount in values:
+            candidates.update(
+                self.db.scalars(
+                    select(Transaction.id).where(
+                        Transaction.user_id == self.user_id,
+                        Transaction.account_id == account_id,
+                        Transaction.amount == amount,
+                        Transaction.date.between(
+                            day - timedelta(days=min(day.toordinal() - 1, 3)),
+                            day + timedelta(days=min(date.max.toordinal() - day.toordinal(), 3)),
+                        ),
+                        or_(
+                            Transaction.batch_id.is_(None), Transaction.batch_id != self.payload.id
+                        ),
+                        ~select(AgentBankLine.id)
+                        .where(AgentBankLine.transaction_id == Transaction.id)
+                        .exists(),
+                    )
+                )
+            )
+        if candidates:
+            raise HTTPException(
+                409,
+                {
+                    "code": "possible_duplicate",
+                    "transaction_ids": sorted(str(candidate) for candidate in candidates),
+                },
+            )
+
+    def _validate_known_attachment(self, draft: AttachMovement) -> None:
+        raw = (
+            self.db.scalar(
+                select(func.sum(AgentBankLine.amount)).where(
+                    AgentBankLine.transaction_id == draft.transaction_id
+                )
+            )
+            or ZERO
+        )
+        self._validate_amount(draft.amount, raw, draft.adjustment, True)
+
+    def _link_or_attach(
+        self, draft: LinkMovement | AttachMovement, account: Account, raw_total: Decimal
+    ) -> Transaction:
+        row = self.db.scalar(
+            select(Transaction)
+            .where(
+                Transaction.id == draft.transaction_id,
+                Transaction.account_id == account.id,
+                Transaction.user_id == self.user_id,
+                Transaction.currency == account.currency,
+            )
+            .with_for_update()
+        )
+        if row is None:
+            raise HTTPException(422, "Target movement does not exist in this account and currency")
+        if row.id in self._changed_targets:
+            raise HTTPException(422, "A movement can only be linked or attached once per batch")
+        self._changed_targets.add(row.id)
+
+        earlier_lines = list(
+            self.db.scalars(select(AgentBankLine).where(AgentBankLine.transaction_id == row.id))
+        )
+        before = snapshot(row)
+        if isinstance(draft, LinkMovement):
+            if earlier_lines or draft.amount != row.amount:
+                raise HTTPException(409, "Link requires an unpaired movement with the same amount")
+            if row.transfer_group_id is not None and len(draft.line_refs) != 1:
+                raise HTTPException(422, "A transfer leg links to exactly one bank line")
+            self.summary.linked_movements += 1
+            if row.category_id is None and row.transfer_group_id is None:
+                self.summary.uncategorized_movements += 1
+        else:
+            require_mutable_movement(row)
+            if row.transfer_group_id is not None:
+                raise HTTPException(422, "A transfer leg cannot receive attachments")
+            if not earlier_lines and draft.adjustment is None:
+                raise HTTPException(422, "Attaching to a manual movement requires an adjustment")
+            old_raw = sum((line.amount for line in earlier_lines), ZERO)
+            self._validate_amount(draft.amount, old_raw + raw_total, draft.adjustment, True)
+            previous_adjustment = row.amount - old_raw
+            delta = draft.amount - row.amount
+            row = self.movements.update(row, payload={"amount": draft.amount})
+            self.summary.attached_movements += 1
+            category = self._require_category(row.category_id) if row.category_id else None
+            self._summarize_movement(row, category, delta)
+            self._report_adjustment(row.id, draft.adjustment, previous=previous_adjustment)
+
+        self.changes.append(
+            {
+                "kind": "transaction",
+                "before": before,
+                "after": snapshot(row),
+                "action": draft.action,
+            }
+        )
+        return row
+
+    @staticmethod
+    def _validate_amount(
+        amount: Decimal, raw_total: Decimal, adjustment: Adjustment | None, has_lines: bool
+    ) -> None:
+        if not has_lines:
+            if adjustment is not None:
+                raise HTTPException(422, "An adjustment requires bank lines")
+            return
+        expected = raw_total + (adjustment.amount if adjustment is not None else ZERO)
+        if amount != expected:
+            raise HTTPException(
+                422,
+                {
+                    "code": "movement_amount_mismatch",
+                },
+            )
+
+    def _report_adjustment(
+        self, transaction_id: UUID, adjustment: Adjustment | None, previous: Decimal
+    ) -> None:
+        if adjustment is not None or previous != ZERO:
+            amount = adjustment.amount if adjustment is not None else ZERO
+            effect = amount - previous
+            self.summary.adjustment_effect += effect
+            self.summary.adjustments.append(
+                AdjustmentResult(
+                    transaction_id=transaction_id,
+                    amount=amount,
+                    effect=effect,
+                    reason=adjustment.reason if adjustment is not None else None,
+                )
+            )
+
+    def _summarize_movement(
+        self, row: Transaction, category: Category | None, delta: Decimal
+    ) -> None:
+        self.summary.income += max(delta, ZERO)
+        self.summary.expenses += max(-delta, ZERO)
+        if category is None:
+            self.summary.uncategorized_movements += 1
+        elif (category.type == CategoryType.EXPENSE and row.amount > ZERO) or (
+            category.type == CategoryType.INCOME and row.amount < ZERO
+        ):
+            self.summary.warnings.append(f"Unusual amount sign for category on movement {row.id}")
+
+    def _require_category(self, category_id: UUID) -> Category:
+        category = self.db.scalar(
+            select(Category).where(Category.user_id == self.user_id, Category.id == category_id)
+        )
+        if category is None:
+            raise HTTPException(422, "Category does not exist for the current user")
+        return category
+
+    def _apply_budgets(self) -> None:
+        if not self.payload.budgets:
+            return
+
+        default_currency = (
+            self.db.scalar(
+                select(Settings.default_currency).where(Settings.user_id == self.user_id)
+            )
+            or "EUR"
+        )
+        keys = set()
+        for draft in self.payload.budgets:
+            key = (draft.category_id, draft.period_type)
+            if key in keys:
+                raise HTTPException(422, "A category and period may only appear once per batch")
+            keys.add(key)
+            self._require_category(draft.category_id)
+            period = BudgetPeriodType(draft.period_type)
+            existing = self.db.scalar(
+                select(Budget)
+                .where(
+                    Budget.user_id == self.user_id,
+                    Budget.category_id == draft.category_id,
+                    Budget.period_type == period,
+                )
+                .with_for_update()
+            )
+            before = snapshot(existing) if existing is not None else None
+            changes: dict[str, object] = {"amount": draft.amount, "currency": draft.currency}
+            if existing is None:
+                row = self.budgets.create(
+                    user_id=self.user_id,
+                    payload={
+                        **changes,
+                        "category_id": draft.category_id,
+                        "period_type": period,
+                    },
+                )
+            else:
+                row = self.budgets.update(existing, payload=changes)
+            after = snapshot(row)
+            if before != after:
+                self.changes.append({"kind": "budget", "before": before, "after": after})
+            self.summary.budgets.append(
+                BudgetResult(
+                    id=row.id,
+                    category_id=draft.category_id,
+                    period_type=draft.period_type,
+                    previous_amount=Decimal(before["amount"]) if before is not None else None,
+                    previous_currency=before["currency"] if before is not None else None,
+                    amount=row.amount,
+                    currency=row.currency,
+                )
+            )
+            if draft.currency != default_currency:
+                self.summary.warnings.append(f"Budget {row.id} uses a non-default currency")

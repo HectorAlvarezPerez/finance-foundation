@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.agent_auth import has_agent_token_outside_allowlist
 from app.api.router import api_router
 from app.core.config import settings
 from app.db.session import check_sqlite_integrity, engine
@@ -44,7 +45,12 @@ async def add_request_context(request: Request, call_next):
     started_at = time.perf_counter()
 
     try:
-        response = await call_next(request)
+        if has_agent_token_outside_allowlist(request):
+            response = JSONResponse(
+                status_code=401, content={"detail": "Agent token is not accepted on this route"}
+            )
+        else:
+            response = await call_next(request)
     except Exception:
         logger.exception(
             "Unhandled backend error request_id=%s method=%s path=%s",

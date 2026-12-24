@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile, status
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.models.enums import CategoryType
 from app.repositories.account_repository import AccountRepository
@@ -58,7 +59,7 @@ TransactionImportServiceDep = Annotated[
 
 @router.get("", response_model=TransactionListResponse)
 def list_transactions(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: TransactionServiceDep,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -152,7 +153,7 @@ def commit_transaction_import(
 @router.get("/{transaction_id}", response_model=TransactionRead)
 def get_transaction(
     transaction_id: uuid.UUID,
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: TransactionServiceDep,
 ) -> TransactionRead:
     transaction = service.get_transaction(user_id=user_id, transaction_id=transaction_id)

@@ -27,7 +27,12 @@ def test_should_preserve_existing_rows_when_adding_payflow_schema(tmp_path, monk
     user_id, account_id, transaction_id = uuid4().hex, uuid4().hex, uuid4().hex
     with engine.begin() as conn:
         conn.execute(
-            users.insert().values(id=user_id, name="Test Owner", email="owner@example.com")
+            users.insert().values(
+                id=user_id,
+                name="Test Owner",
+                email="owner@example.com",
+                auth_provider_user_id=user_id,
+            )
         )
         conn.execute(
             accounts.insert().values(

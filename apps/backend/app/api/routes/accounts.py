@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.repositories.account_repository import AccountRepository
 from app.repositories.transaction_repository import TransactionRepository
@@ -21,7 +22,7 @@ AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
 
 @router.get("", response_model=AccountListResponse)
 def list_accounts(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: AccountServiceDep,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -50,7 +51,7 @@ def create_account(
 @router.get("/{account_id}", response_model=AccountRead)
 def get_account(
     account_id: uuid.UUID,
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: AccountServiceDep,
 ) -> AccountRead:
     account = service.get_account(user_id=user_id, account_id=account_id)

@@ -64,6 +64,10 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     payflow_gross_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     payflow_full_net_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
 
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("agent_batches.id", ondelete="SET NULL"), index=True
+    )
+
     user: Mapped["User"] = relationship(back_populates="transactions")
     account: Mapped["Account"] = relationship(back_populates="transactions")
     category: Mapped["Category | None"] = relationship(back_populates="transactions")

@@ -2,6 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.repositories.account_repository import AccountRepository
 from app.repositories.category_repository import CategoryRepository
@@ -35,7 +36,7 @@ InsightsServiceDep = Annotated[InsightsService, Depends(get_insights_service)]
 
 @router.get("/summary", response_model=InsightsSummaryRead)
 def get_insights_summary(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: InsightsServiceDep,
     db: DBSession,
     month_key: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),

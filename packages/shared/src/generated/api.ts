@@ -41,6 +41,57 @@ export interface paths {
         patch: operations["update_account_api_v1_accounts__account_id__patch"];
         trace?: never;
     };
+    "/api/v1/agent-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Batch */
+        post: operations["post_batch_api_v1_agent_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Batch */
+        get: operations["get_batch_api_v1_agent_batches__batch_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-batches/{batch_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Batch Undo */
+        post: operations["post_batch_undo_api_v1_agent_batches__batch_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/config": {
         parameters: {
             query?: never;
@@ -700,11 +751,94 @@ export interface components {
             name?: string | null;
             type?: components["schemas"]["AccountType"] | null;
         };
+        /** Adjustment */
+        Adjustment: {
+            /** Amount */
+            amount: string;
+            /** Reason */
+            reason: string;
+        };
+        /** AdjustmentResult */
+        AdjustmentResult: {
+            /** Amount */
+            amount: string;
+            /** Effect */
+            effect: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Transaction Id
+             * Format: uuid
+             */
+            transaction_id: string;
+        };
+        /** AgentBatchRequest */
+        AgentBatchRequest: {
+            /** Account Id */
+            account_id?: string | null;
+            /** Bank Lines */
+            bank_lines?: components["schemas"]["BankLine"][];
+            /** Budgets */
+            budgets?: components["schemas"]["BudgetUpsert"][];
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run: boolean;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Ignored Lines */
+            ignored_lines?: components["schemas"]["IgnoredLine"][];
+            source?: components["schemas"]["BatchSource"] | null;
+            statement?: components["schemas"]["Statement"] | null;
+            /** Transactions */
+            transactions?: (components["schemas"]["NewMovement"] | components["schemas"]["LinkMovement"] | components["schemas"]["AttachMovement"])[];
+        };
+        /** AgentBatchResponse */
+        AgentBatchResponse: {
+            /** Created At */
+            created_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            source?: components["schemas"]["BatchSource"] | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "dry_run" | "committed" | "undone";
+            summary: components["schemas"]["BatchSummary"];
+            /** Undone At */
+            undone_at?: string | null;
+        };
         /**
          * AssetType
          * @enum {string}
          */
         AssetType: "index_fund" | "bond_fund" | "crypto" | "stock" | "gold" | "etf";
+        /** AttachMovement */
+        AttachMovement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "attach";
+            adjustment?: components["schemas"]["Adjustment"] | null;
+            /** Amount */
+            amount: string;
+            /** Line Refs */
+            line_refs: string[];
+            /**
+             * Transaction Id
+             * Format: uuid
+             */
+            transaction_id: string;
+        };
         /** AuthConfigRead */
         AuthConfigRead: {
             /** Registration Enabled */
@@ -756,6 +890,82 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** BankLine */
+        BankLine: {
+            /** Amount */
+            amount: string;
+            /** Bank Id */
+            bank_id?: string | null;
+            /** Date */
+            date: string;
+            /** Description */
+            description: string;
+            /** Ref */
+            ref: string;
+        };
+        /** BatchSource */
+        BatchSource: {
+            /** Label */
+            label: string;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /** BatchSummary */
+        BatchSummary: {
+            /** Account Id */
+            account_id?: string | null;
+            /**
+             * Adjustment Effect
+             * @default 0.00
+             */
+            adjustment_effect: string;
+            /** Adjustments */
+            adjustments?: components["schemas"]["AdjustmentResult"][];
+            /**
+             * Attached Movements
+             * @default 0
+             */
+            attached_movements: number;
+            /** Bank Lines */
+            bank_lines?: components["schemas"]["LineResult"][];
+            /** Budgets */
+            budgets?: components["schemas"]["BudgetResult"][];
+            /**
+             * Created Movements
+             * @default 0
+             */
+            created_movements: number;
+            /**
+             * Created Transfer Legs
+             * @default 0
+             */
+            created_transfer_legs: number;
+            /** Currency */
+            currency?: string | null;
+            /**
+             * Expenses
+             * @default 0.00
+             */
+            expenses: string;
+            /**
+             * Income
+             * @default 0.00
+             */
+            income: string;
+            /**
+             * Linked Movements
+             * @default 0
+             */
+            linked_movements: number;
+            reconciliation?: components["schemas"]["Reconciliation"] | null;
+            /**
+             * Uncategorized Movements
+             * @default 0
+             */
+            uncategorized_movements: number;
+            /** Warnings */
+            warnings?: string[];
         };
         /** Body_analyze_transaction_import_api_v1_transactions_import_analyze_post */
         Body_analyze_transaction_import_api_v1_transactions_import_analyze_post: {
@@ -849,6 +1059,32 @@ export interface components {
             /** Budget Ids */
             budget_ids: string[];
         };
+        /** BudgetResult */
+        BudgetResult: {
+            /** Amount */
+            amount: string;
+            /**
+             * Category Id
+             * Format: uuid
+             */
+            category_id: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Period Type
+             * @enum {string}
+             */
+            period_type: "monthly" | "annual";
+            /** Previous Amount */
+            previous_amount: string | null;
+            /** Previous Currency */
+            previous_currency: string | null;
+        };
         /** BudgetSpendItem */
         BudgetSpendItem: {
             /**
@@ -877,6 +1113,24 @@ export interface components {
             /** Currency */
             currency?: string | null;
             period_type?: components["schemas"]["BudgetPeriodType"] | null;
+        };
+        /** BudgetUpsert */
+        BudgetUpsert: {
+            /** Amount */
+            amount: string;
+            /**
+             * Category Id
+             * Format: uuid
+             */
+            category_id: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Period Type
+             * @default monthly
+             * @enum {string}
+             */
+            period_type: "monthly" | "annual";
         };
         /** CategorizationRuleCreate */
         CategorizationRuleCreate: {
@@ -1135,6 +1389,13 @@ export interface components {
             /** Quantity */
             quantity?: number | string | null;
         };
+        /** IgnoredLine */
+        IgnoredLine: {
+            /** Reason */
+            reason: string;
+            /** Ref */
+            ref: string;
+        };
         /** InsightsAccountBalanceRead */
         InsightsAccountBalanceRead: {
             /**
@@ -1236,6 +1497,37 @@ export interface components {
             /** Total */
             total: string;
         };
+        /** LineResult */
+        LineResult: {
+            /** Reason */
+            reason?: string | null;
+            /** Ref */
+            ref: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "created" | "linked" | "attached" | "ignored" | "known";
+            /** Transaction Id */
+            transaction_id?: string | null;
+        };
+        /** LinkMovement */
+        LinkMovement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "link";
+            /** Amount */
+            amount: string;
+            /** Line Refs */
+            line_refs: string[];
+            /**
+             * Transaction Id
+             * Format: uuid
+             */
+            transaction_id: string;
+        };
         /** NetWorthPointRead */
         NetWorthPointRead: {
             /** Month Key */
@@ -1257,6 +1549,29 @@ export interface components {
             investments_value: string;
             /** Net Worth */
             net_worth: string;
+        };
+        /** NewMovement */
+        NewMovement: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "check" | "create";
+            adjustment?: components["schemas"]["Adjustment"] | null;
+            /** Amount */
+            amount: string;
+            /** Category Id */
+            category_id?: string | null;
+            /** Date */
+            date: string;
+            /** Description */
+            description: string;
+            /** Line Refs */
+            line_refs?: string[];
+            /** Notes */
+            notes?: string | null;
+            /** Transfer Account Id */
+            transfer_account_id?: string | null;
         };
         /** PayflowMonthlyInsightRead */
         PayflowMonthlyInsightRead: {
@@ -1327,6 +1642,31 @@ export interface components {
             /** Updated */
             updated: components["schemas"]["PriceRefreshItem"][];
         };
+        /** Reconciliation */
+        Reconciliation: {
+            /** App Close After */
+            app_close_after: string;
+            /** App Close Before */
+            app_close_before: string;
+            /** App Open After */
+            app_open_after: string;
+            /** App Open Before */
+            app_open_before: string;
+            /** Bank Line Total */
+            bank_line_total: string;
+            /** Closing Balance */
+            closing_balance: string;
+            /** Closing Gap After */
+            closing_gap_after: string;
+            /** Closing Gap Before */
+            closing_gap_before: string;
+            /** Opening Balance */
+            opening_balance: string;
+            /** Opening Gap After */
+            opening_gap_after: string;
+            /** Opening Gap Before */
+            opening_gap_before: string;
+        };
         /**
          * RuleMatchType
          * @enum {string}
@@ -1369,6 +1709,27 @@ export interface components {
             locale: string;
             /** Theme */
             theme: string;
+        };
+        /** Statement */
+        Statement: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Closing Balance */
+            closing_balance: string;
+            /**
+             * Create Opening Balance
+             * @default false
+             */
+            create_opening_balance: boolean;
+            /** From */
+            from: string;
+            /** Opening Balance */
+            opening_balance: string;
+            /** To */
+            to: string;
         };
         /** SubscriptionRead */
         SubscriptionRead: {
@@ -1655,6 +2016,42 @@ export interface components {
             /** Transactions */
             transactions: components["schemas"]["TransactionRead"][];
         };
+        /** UndoBatchRequest */
+        UndoBatchRequest: {
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run: boolean;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /** UndoBatchResponse */
+        UndoBatchResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Removed Bank Lines */
+            removed_bank_lines: number;
+            /** Removed Budgets */
+            removed_budgets: number;
+            /** Removed Movements */
+            removed_movements: number;
+            /** Restored Budgets */
+            restored_budgets: number;
+            /** Restored Movements */
+            restored_movements: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "dry_run" | "undone";
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -1689,9 +2086,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -1761,9 +2156,7 @@ export interface operations {
             path: {
                 account_id: string;
             };
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -1846,6 +2239,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_batch_api_v1_agent_batches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentBatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_batch_api_v1_agent_batches__batch_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentBatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_batch_undo_api_v1_agent_batches__batch_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UndoBatchResponse"];
                 };
             };
             /** @description Validation Error */
@@ -2059,9 +2551,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2203,9 +2693,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2238,9 +2726,7 @@ export interface operations {
             path: {
                 budget_id: string;
             };
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2349,9 +2835,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2421,9 +2905,7 @@ export interface operations {
             path: {
                 category_id: string;
             };
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2526,9 +3008,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -2829,9 +3309,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3269,9 +3747,7 @@ export interface operations {
                 "X-User-Id"?: string | null;
             };
             path?: never;
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3489,9 +3965,7 @@ export interface operations {
             path: {
                 transaction_id: string;
             };
-            cookie?: {
-                finance_foundation_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {

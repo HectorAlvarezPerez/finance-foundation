@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
+from app.api.agent_auth import ReadUserId
 from app.api.deps import CurrentUserId, DBSession
 from app.models.enums import BudgetPeriodType
 from app.repositories.budget_repository import BudgetRepository
@@ -31,7 +32,7 @@ BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 
 @router.get("", response_model=BudgetListResponse)
 def list_budgets(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: BudgetServiceDep,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -54,7 +55,7 @@ def list_budgets(
 # NOTE: declared before "/{budget_id}" so "spend" is not captured as a budget id.
 @router.get("/spend", response_model=BudgetSpendResponse)
 def get_budget_spend(
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: BudgetServiceDep,
     year: int = Query(ge=2000, le=2100),
 ) -> BudgetSpendResponse:
@@ -94,7 +95,7 @@ def reorder_budgets(
 @router.get("/{budget_id}", response_model=BudgetRead)
 def get_budget(
     budget_id: uuid.UUID,
-    user_id: CurrentUserId,
+    user_id: ReadUserId,
     service: BudgetServiceDep,
 ) -> BudgetRead:
     budget = service.get_budget(user_id=user_id, budget_id=budget_id)

@@ -1,0 +1,45 @@
+{
+  "id": "10000000-0000-4000-8000-000000000001",
+  "dry_run": true,
+  "source": {"label": "extracto-sintetico-noviembre.csv"},
+  "statement": {
+    "account_id": "20000000-0000-4000-8000-000000000001",
+    "from": "2026-11-01",
+    "to": "2026-11-30",
+    "opening_balance": "1000.00",
+    "closing_balance": "921.00",
+    "create_opening_balance": true
+  },
+  "bank_lines": [
+    {"ref": "l1", "date": "2026-11-02", "amount": "-100.00", "description": "Compra sintética", "bank_id": "demo-1"},
+    {"ref": "l2", "date": "2026-11-03", "amount": "30.00", "description": "Bizum sintético", "bank_id": "demo-2"},
+    {"ref": "l3", "date": "2026-11-04", "amount": "10.00", "description": "Devolución sintética", "bank_id": "demo-3"},
+    {"ref": "l4", "date": "2026-11-08", "amount": "-20.00", "description": "Traspaso sintético", "bank_id": "demo-4"},
+    {"ref": "l5", "date": "2026-11-10", "amount": "1.00", "description": "Abono sintético", "bank_id": "demo-5"}
+  ],
+  "transactions": [
+    {
+      "action": "check",
+      "date": "2026-11-02",
+      "amount": "-55.00",
+      "description": "Compra compartida",
+      "category_id": "30000000-0000-4000-8000-000000000001",
+      "line_refs": ["l1", "l2", "l3"],
+      "adjustment": {"amount": "5.00", "reason": "Parte pendiente de recibir"}
+    },
+    {
+      "action": "check",
+      "date": "2026-11-08",
+      "amount": "-20.00",
+      "description": "Traspaso a ahorro",
+      "transfer_account_id": "20000000-0000-4000-8000-000000000002",
+      "line_refs": ["l4"]
+    }
+  ],
+  "ignored_lines": [
+    {"ref": "l5", "reason": "Abono ya contabilizado fuera de este lote"}
+  ],
+  "budgets": [
+    {"category_id": "30000000-0000-4000-8000-000000000001", "period_type": "monthly", "currency": "EUR", "amount": "180.00"}
+  ]
+}

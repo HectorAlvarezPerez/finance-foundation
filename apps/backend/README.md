@@ -63,3 +63,5 @@ updating an existing local SQLite instance, check a backup with
 `sqlite3 -readonly /path/to/backup.db "PRAGMA foreign_key_check;"`. The output
 should be empty. The API reports the affected tables and stops at startup if
 the database contains orphaned records left by an earlier release.
+
+Para cargar movimientos y presupuestos desde un agente, consulta la [guía de ff](scripts/AGENT.md).
