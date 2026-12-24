@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { loginWithDemo } from "./helpers";
-
-const apiBaseUrl = "http://localhost:8000/api/v1";
+import { apiBaseUrl, loginWithDemo } from "./helpers";
 
 async function deleteEntityByName(
   page: import("@playwright/test").Page,

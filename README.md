@@ -211,6 +211,9 @@ oculta. El mismo comando crea el propietario en una instalación vacía. Despué
 arranca la versión nueva, entra con el correo y la contraseña y comprueba que
 sigues viendo tus datos.
 
+Para una instancia con la migración de Payflow ya aplicada, sigue la
+[guía de actualización y vuelta atrás](docs/upgrade-payflow.md).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

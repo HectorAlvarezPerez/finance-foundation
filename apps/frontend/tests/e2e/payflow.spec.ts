@@ -32,7 +32,7 @@ test("should display monthly analytics and disable mutations when a transaction 
         income: "60.00",
         expenses: "53.00",
         balance: "7.00",
-        transaction_count: 8,
+        transaction_count: 3,
         top_categories: [],
         monthly_comparison: [
           { month_key: "2025-03", month_label: "mar 25", income: "6.00", expenses: "6.00", net: "0.00", transactions: 2 },
@@ -45,7 +45,7 @@ test("should display monthly analytics and disable mutations when a transaction 
         ],
         expense_categories: [],
         daily_pacing: [],
-        savings_rate: 10.8,
+        savings_rate: 11.67,
         payflow,
       }),
     });

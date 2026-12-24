@@ -1,5 +1,7 @@
 import { expect, Page } from "@playwright/test";
 
+export const apiBaseUrl = "http://localhost:18200/api/v1";
+
 async function waitForAppShell(page: Page) {
   await expect
     .poll(() => page.url(), {
