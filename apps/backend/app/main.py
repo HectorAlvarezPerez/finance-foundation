@@ -82,7 +82,7 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
-        headers={"X-Request-Id": request_id},
+        headers={**(exc.headers or {}), "X-Request-Id": request_id},
     )
 
 

@@ -4,6 +4,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.models.user import User
+from app.models.user_credential import UserCredential
 
 
 class UserRepository:
@@ -17,6 +18,15 @@ class UserRepository:
     def get_by_email(self, *, email: str) -> User | None:
         statement = select(User).where(User.email == email)
         return self.db.scalar(statement)
+
+    def get_login_identity(self, *, email: str) -> tuple[User | None, str | None]:
+        statement = (
+            select(User, UserCredential.password_hash)
+            .outerjoin(UserCredential)
+            .where(User.email == email)
+        )
+        row = self.db.execute(statement).one_or_none()
+        return (None, None) if row is None else (row[0], row[1])
 
     def create(
         self,

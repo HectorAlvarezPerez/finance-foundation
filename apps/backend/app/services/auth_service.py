@@ -15,6 +15,8 @@ from app.repositories.user_credential_repository import UserCredentialRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import AuthLoginRequest, AuthRegisterRequest
 
+DUMMY_PASSWORD_HASH = hash_password("placeholder for missing login credentials")
+
 
 class AuthService:
     def __init__(
@@ -54,15 +56,9 @@ class AuthService:
         return user
 
     def login(self, *, payload: AuthLoginRequest, response: Response) -> User:
-        user = self.user_repository.get_by_email(email=payload.email)
-        if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid email or password",
-            )
-
-        credential = self.credential_repository.get_for_user(user_id=user.id)
-        if credential is None or not verify_password(payload.password, credential.password_hash):
+        user, password_digest = self.user_repository.get_login_identity(email=payload.email)
+        valid_password = verify_password(payload.password, password_digest or DUMMY_PASSWORD_HASH)
+        if user is None or password_digest is None or not valid_password:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",

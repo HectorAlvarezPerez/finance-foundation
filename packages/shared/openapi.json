@@ -3465,6 +3465,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "description": "Too many login attempts"
           }
         },
         "summary": "Login",

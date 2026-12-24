@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.api.deps import CurrentUserId, DBSession, SessionCookie
 from app.core.config import settings
@@ -8,8 +8,10 @@ from app.repositories.user_credential_repository import UserCredentialRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import AuthConfigRead, AuthLoginRequest, AuthRegisterRequest, AuthUserRead
 from app.services.auth_service import AuthService
+from app.services.login_attempts import LoginAttempts
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+login_attempts = LoginAttempts()
 
 
 def get_auth_service(db: DBSession) -> AuthService:
@@ -29,13 +31,20 @@ def register(
     return AuthUserRead.model_validate(user)
 
 
-@router.post("/login", response_model=AuthUserRead)
+@router.post(
+    "/login",
+    response_model=AuthUserRead,
+    responses={429: {"description": "Too many login attempts"}},
+)
 def login(
     payload: AuthLoginRequest,
+    request: Request,
     response: Response,
     service: AuthServiceDep,
 ) -> AuthUserRead:
-    user = service.login(payload=payload, response=response)
+    peer = request.client.host if request.client else "unknown"
+    with login_attempts.allow(peer=peer, email=payload.email):
+        user = service.login(payload=payload, response=response)
     return AuthUserRead.model_validate(user)
 
 
