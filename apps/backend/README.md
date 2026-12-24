@@ -30,3 +30,15 @@ npm run up
 ## Authentication
 
 Sign in with email and password. The backend issues an HTTP-only session cookie.
+
+Registration is closed by default. From `apps/backend`, run the command below
+after applying migrations, with the backend's database configuration loaded.
+
+```bash
+uv run python -m app.set_owner_password owner@example.com
+```
+
+The command asks for the password twice with hidden input. If the owner already
+has an account, enter the exact email stored on that account. The command keeps
+its user ID, name and financial data. If the database has no users, the command
+creates the owner and accepts an optional `--name`.

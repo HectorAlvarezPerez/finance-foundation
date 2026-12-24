@@ -28,14 +28,14 @@ export default defineConfig({
     {
       command: "bash -lc 'cd ../.. && npm run e2e:backend'",
       url: "http://localhost:8000/api/v1/health",
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 30000,
     },
     {
       command:
         "bash -lc 'unset npm_config_prefix && source ~/.nvm/nvm.sh || true && nvm use 20 || true && cd ../.. && NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1 npm --workspace apps/frontend run dev'",
       url: "http://localhost:3000/login",
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       timeout: 60000,
     },
   ],

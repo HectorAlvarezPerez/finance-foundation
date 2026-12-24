@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     session_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     session_cookie_max_age: int = 60 * 60 * 24 * 7
     allow_dev_user_header: bool = False
-    allow_registration: bool = True
+    allow_registration: bool = False
     frontend_origin: str = "http://localhost:3000,http://localhost:3100"
     twelvedata_api_key: str | None = None
 

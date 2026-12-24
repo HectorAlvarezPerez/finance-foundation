@@ -28,19 +28,22 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const registrationClosed = !registrationEnabled;
 
   useEffect(() => {
-    const controller = new AbortController();
-    void apiRequest<AuthConfigRead>("/auth/config", { signal: controller.signal })
+    let active = true;
+    void apiRequest<AuthConfigRead>("/auth/config")
       .then((config) => {
-        if (!controller.signal.aborted) setRegistrationEnabled(config.registration_enabled);
+        if (active) setRegistrationEnabled(config.registration_enabled);
       })
       .catch(() => {
         // Keep registration closed if its status cannot be fetched.
       });
-    return () => controller.abort();
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!isLogin && registrationClosed) return;
     setIsSubmitting(true);
     clearError();
 
@@ -159,7 +162,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
 
             <button
               type="submit"
-              disabled={isSubmitting || status === "loading"}
+              disabled={isSubmitting || status === "loading" || (!isLogin && registrationClosed)}
               className="inline-flex w-full items-center justify-center rounded-xl bg-[var(--app-accent)] px-4 py-2.5 text-sm font-semibold text-white transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isSubmitting ? "Enviando..." : isLogin ? "Entrar" : "Crear cuenta"}

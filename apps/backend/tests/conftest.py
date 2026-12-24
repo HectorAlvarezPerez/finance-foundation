@@ -53,6 +53,11 @@ def enable_dev_user_header_for_tests() -> Generator[None, None, None]:
 
 
 @pytest.fixture
+def enable_registration(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "allow_registration", True)
+
+
+@pytest.fixture
 def client() -> TestClient:
     return TestClient(app)
 
