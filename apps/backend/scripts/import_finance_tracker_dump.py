@@ -9,7 +9,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import or_, select
 
 from app.core.security import hash_password
 from app.db.session import SessionLocal
@@ -23,6 +23,7 @@ from app.models.trade import Trade
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.models.user_credential import UserCredential
+from app.repositories.user_repository import UserRepository
 
 COPY_BLOCK_PATTERN = re.compile(
     r'^COPY "public"\."(?P<table>[^"]+)" \((?P<columns>.*?)\) FROM stdin;$'
@@ -249,7 +250,9 @@ def main() -> None:
             )
         ).all()
         if existing_users:
-            session.execute(delete(User).where(User.id.in_([user.id for user in existing_users])))
+            users_repository = UserRepository(session)
+            for existing_user in existing_users:
+                users_repository.delete(user=existing_user)
             session.flush()
 
         users = [

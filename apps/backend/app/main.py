@@ -1,5 +1,6 @@
 import logging
 import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -8,11 +9,20 @@ from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.db.session import check_sqlite_integrity, engine
 
 is_production = settings.app_env.strip().lower() == "production"
 logger = logging.getLogger(__name__)
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    check_sqlite_integrity(engine)
+    yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.app_name,
     docs_url=None if is_production else "/docs",
     redoc_url=None if is_production else "/redoc",

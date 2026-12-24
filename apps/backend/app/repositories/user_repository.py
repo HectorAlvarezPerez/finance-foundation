@@ -1,8 +1,9 @@
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from app.models.transaction import Transaction
 from app.models.user import User
 from app.models.user_credential import UserCredential
 
@@ -52,4 +53,6 @@ class UserRepository:
         self.db.execute(statement.values(session_version=User.session_version + 1))
 
     def delete(self, *, user: User) -> None:
+        # SQLite enforces the account RESTRICT before cascading the user deletion.
+        self.db.execute(delete(Transaction).where(Transaction.user_id == user.id))
         self.db.delete(user)

@@ -17,6 +17,7 @@ from app.models.settings import Settings
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.models.user_credential import UserCredential
+from app.repositories.user_repository import UserRepository
 
 DEMO_EMAIL = "demo@finance-foundation.app"
 DEMO_PASSWORD = "Demo12345"
@@ -37,8 +38,8 @@ def seed_demo_data() -> None:
     with SessionLocal() as session:
         existing_user = session.scalar(select(User).where(User.email == DEMO_EMAIL))
         if existing_user is not None:
-            session.delete(existing_user)
-            session.commit()
+            UserRepository(session).delete(user=existing_user)
+            session.flush()
 
         user = User(
             auth_provider_user_id="local:demo-user",

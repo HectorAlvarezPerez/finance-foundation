@@ -104,7 +104,7 @@ def test_create_account_with_initial_balance_creates_opening_transaction(client,
     assert payload["items"][0]["amount"] == "250.00"
 
 
-def test_delete_account_removes_related_transactions(client, user_id) -> None:
+def test_should_delete_transactions_when_a_financial_account_is_deleted(client, user_id) -> None:
     create_response = client.post(
         "/api/v1/accounts",
         headers={"X-User-Id": str(user_id)},

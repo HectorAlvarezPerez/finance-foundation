@@ -57,3 +57,9 @@ and ngrok, requests can share the proxy's address and thus the peer's budget.
 For individual client limits at the edge, use the authenticated proxy. Only
 configure `FORWARDED_ALLOW_IPS` with exact addresses of trusted proxies that
 replace incoming forwarding headers.
+
+SQLite enables foreign-key enforcement on every application connection. Before
+updating an existing local SQLite instance, check a backup with
+`sqlite3 -readonly /path/to/backup.db "PRAGMA foreign_key_check;"`. The output
+should be empty. The API reports the affected tables and stops at startup if
+the database contains orphaned records left by an earlier release.
