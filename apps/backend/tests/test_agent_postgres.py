@@ -5,7 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -20,13 +20,14 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
 from app.core.agent_tokens import generate_agent_token, hash_agent_token
 from app.core.config import settings
-from app.core.security import hash_password
+from app.core.security import create_session_token, hash_password
 from app.db.session import get_db
 from app.main import app
 from app.models.account import Account
@@ -35,6 +36,7 @@ from app.models.transaction import Transaction
 from app.models.user import User
 from app.models.user_credential import UserCredential
 from app.repositories.transaction_repository import TransactionRepository
+from app.repositories.user_repository import UserRepository
 
 PAYFLOW = "7a1f2c3d4e5f"
 
@@ -420,6 +422,109 @@ def test_should_keep_transfer_legs_consistent_when_a_web_mutation_waits_for_agen
             assert edited.status_code == 409, edited.text
             assert [leg.amount for leg in legs] == [Decimal("-10.00"), Decimal("10.00")]
             assert legs[0].transfer_group_id == legs[1].transfer_group_id is not None
+
+
+def test_should_delete_the_account_without_deadlock_when_a_transaction_patch_is_in_flight(
+    postgres_engine, monkeypatch
+):
+    command.upgrade(Config("alembic.ini"), "head")
+    with Session(postgres_engine) as db:
+        user = User(
+            name="Synthetic owner",
+            email="delete-race@example.com",
+            auth_provider_user_id=str(uuid4()),
+        )
+        db.add(user)
+        db.flush()
+        account = Account(
+            user_id=user.id, name="Synthetic account", type="checking", currency="EUR"
+        )
+        db.add(account)
+        db.flush()
+        movement = Transaction(
+            user_id=user.id,
+            account_id=account.id,
+            date=date(2025, 6, 12),
+            amount=Decimal("10.00"),
+            currency="EUR",
+            description="Synthetic credit",
+        )
+        db.add(movement)
+        db.flush()
+        owner_id, movement_id = user.id, movement.id
+        cookie = create_session_token(user.id, user.session_version)
+        db.commit()
+    headers = {"Cookie": f"{settings.session_cookie_name}={cookie}"}
+
+    patch_session: Queue[int] = Queue()
+    resume_patch, patch_finished = Event(), Event()
+    sqlstates: list[str] = []
+    lock_for_write, delete_user = UserRepository.lock_for_write, UserRepository.delete
+
+    def mark_user_deletion(repository: UserRepository, *, user: User) -> None:
+        repository.db.info["deleting_user"] = True
+        delete_user(repository, user=user)
+
+    def pause_after_user_lock(repository: UserRepository, *, user_id: UUID) -> None:
+        lock_for_write(repository, user_id=user_id)
+        if repository.db.info.get("deleting_user"):
+            # Keep the rows available until PATCH serializes its response after commit.
+            assert patch_finished.wait(timeout=15), "PATCH did not finish"
+        else:
+            patch_session.put(
+                repository.db.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+            )
+            assert resume_patch.wait(timeout=15), "Timed out waiting to resume PATCH"
+
+    def record_postgres_error(context: sa.engine.ExceptionContext) -> None:
+        code = getattr(context.original_exception, "sqlstate", None)
+        if code is not None:
+            sqlstates.append(code)
+
+    monkeypatch.setattr(UserRepository, "delete", mark_user_deletion)
+    monkeypatch.setattr(UserRepository, "lock_for_write", pause_after_user_lock)
+    event.listen(postgres_engine, "handle_error", record_postgres_error)
+
+    with postgres_client(postgres_engine) as client, ThreadPoolExecutor(max_workers=2) as pool:
+
+        def patch_movement():
+            try:
+                return client.patch(
+                    f"/api/v1/transactions/{movement_id}",
+                    headers=headers,
+                    json={"notes": "Synthetic edit"},
+                )
+            finally:
+                patch_finished.set()
+
+        patched = pool.submit(patch_movement)
+        try:
+            patch_pid = patch_session.get(timeout=10)
+            deleted = pool.submit(client.delete, "/api/v1/auth/me", headers=headers)
+            with postgres_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                blocked_by_patch = sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                    "WHERE datname = current_database() "
+                    "AND :patch_pid = ANY(pg_blocking_pids(pid)))"
+                )
+                deadline = monotonic() + 10
+                while not conn.scalar(blocked_by_patch, {"patch_pid": patch_pid}):
+                    assert not deleted.done() and monotonic() < deadline, (
+                        "Account deletion did not wait for the in-flight PATCH"
+                    )
+                    sleep(0.01)
+        finally:
+            resume_patch.set()
+        _, pending = wait((patched, deleted), timeout=15)
+        assert not pending
+        assert "40P01" not in sqlstates, "Account deletion and PATCH deadlocked"
+        assert patched.result().status_code == 200
+        assert deleted.result().status_code == 204
+
+    with Session(postgres_engine) as db:
+        assert db.get(User, owner_id) is None
+        assert db.get(Transaction, movement_id) is None
+        assert db.scalar(sa.select(sa.func.count()).select_from(Account)) == 0
 
 
 def test_should_run_alembic_when_the_database_password_uses_url_escapes(

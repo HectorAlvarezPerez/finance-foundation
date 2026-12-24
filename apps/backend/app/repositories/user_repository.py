@@ -61,6 +61,7 @@ class UserRepository:
         self.db.execute(statement.values(session_version=User.session_version + 1))
 
     def delete(self, *, user: User) -> None:
+        self.lock_for_write(user_id=user.id)
         # SQLite enforces the account RESTRICT before cascading the user deletion.
         self.db.execute(delete(Transaction).where(Transaction.user_id == user.id))
         self.db.delete(user)
