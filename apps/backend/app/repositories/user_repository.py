@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 
 from app.models.transaction import Transaction
@@ -15,6 +15,14 @@ class UserRepository:
     def get(self, *, user_id: uuid.UUID) -> User | None:
         statement = select(User).where(User.id == user_id)
         return self.db.scalar(statement)
+
+    def lock_for_write(self, *, user_id: uuid.UUID) -> None:
+        """Serialize agent batches and web transaction edits before taking row locks."""
+        if self.db.get_bind().dialect.name == "sqlite":
+            self.db.execute(text("BEGIN IMMEDIATE"))
+        else:
+            statement = select(User.id).where(User.id == user_id).with_for_update()
+            self.db.execute(statement).scalar_one_or_none()
 
     def get_by_email(self, *, email: str) -> User | None:
         statement = select(User).where(User.email == email)

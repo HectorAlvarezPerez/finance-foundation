@@ -11,11 +11,11 @@ from app.core.agent_tokens import as_utc
 from app.models.agent import AgentBankLine, AgentBatch, AgentToken
 from app.models.budget import Budget
 from app.models.transaction import Transaction
+from app.repositories.user_repository import UserRepository
 from app.schemas.agent_batches import UndoBatchRequest, UndoBatchResponse
 from app.services.agent_batch_service import (
     Change,
     find_batch,
-    lock_agent_writer,
     require_mutable_movement,
     snapshot,
 )
@@ -24,7 +24,7 @@ from app.services.agent_batch_service import (
 def undo_batch(
     db: Session, actor: AgentActor, batch_id: UUID, payload: UndoBatchRequest
 ) -> UndoBatchResponse:
-    lock_agent_writer(db, actor.user_id)
+    UserRepository(db).lock_for_write(user_id=actor.user_id)
     batch = find_batch(db, actor.user_id, batch_id)
     if batch.undone_at is not None:
         result = UndoBatchResponse.model_validate(batch.changes["undo_result"])

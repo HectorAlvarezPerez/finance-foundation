@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.agent_auth import AgentActor
@@ -18,10 +18,10 @@ from app.models.category import Category
 from app.models.enums import BudgetPeriodType, CategoryType
 from app.models.settings import Settings
 from app.models.transaction import Transaction
-from app.models.user import User
 from app.repositories.budget_repository import BudgetRepository
 from app.repositories.categorization_rule_repository import CategorizationRuleRepository
 from app.repositories.transaction_repository import TransactionRepository
+from app.repositories.user_repository import UserRepository
 from app.schemas.agent_batches import (
     Adjustment,
     AdjustmentResult,
@@ -42,14 +42,6 @@ from app.services.categorization_rule_service import match_rule_category
 ZERO = Decimal("0.00")
 TRANSFER_MATCH_DAYS = 14
 Change = dict[str, Any]
-
-
-def lock_agent_writer(db: Session, user_id: UUID) -> None:
-    if db.get_bind().dialect.name == "sqlite":
-        # SQLite has no SELECT FOR UPDATE. Reserve its writer before any reads.
-        db.execute(text("BEGIN IMMEDIATE"))
-    else:
-        db.execute(select(User.id).where(User.id == user_id).with_for_update()).scalar_one()
 
 
 def _payload_hash(payload: AgentBatchRequest) -> str:
@@ -121,7 +113,7 @@ def read_batch(db: Session, actor: AgentActor, batch_id: UUID) -> AgentBatchResp
 
 
 def apply_batch(db: Session, actor: AgentActor, payload: AgentBatchRequest) -> AgentBatchResponse:
-    lock_agent_writer(db, actor.user_id)
+    UserRepository(db).lock_for_write(user_id=actor.user_id)
     digest = _payload_hash(payload)
     previous = db.get(AgentBatch, payload.id)
     if previous is not None:

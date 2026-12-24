@@ -10,6 +10,9 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from queue import Queue
+from threading import Event
+from time import monotonic, sleep
 from uuid import UUID, uuid4
 
 import pytest
@@ -293,6 +296,130 @@ def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurr
     with Session(postgres_engine) as db:
         for table in (Transaction, AgentBankLine, AgentBatch):
             assert db.scalar(sa.select(sa.func.count()).select_from(table)) == 1
+
+
+@pytest.mark.parametrize("method", ["DELETE", "PATCH"])
+def test_should_keep_transfer_legs_consistent_when_a_web_mutation_waits_for_agent_pairing(
+    postgres_engine, monkeypatch, method
+):
+    command.upgrade(Config("alembic.ini"), "head")
+    token = generate_agent_token()
+    with Session(postgres_engine) as db:
+        user = User(
+            name="Synthetic owner", email="pairing@example.com", auth_provider_user_id=str(uuid4())
+        )
+        db.add(user)
+        db.flush()
+        source = Account(user_id=user.id, name="Source", type="checking", currency="EUR")
+        destination = Account(user_id=user.id, name="Destination", type="checking", currency="EUR")
+        db.add_all([source, destination])
+        db.flush()
+        posted = Transaction(
+            user_id=user.id,
+            account_id=destination.id,
+            date=date(2025, 6, 12),
+            amount=Decimal("10.00"),
+            currency="EUR",
+            description="Synthetic credit",
+        )
+        db.add_all(
+            [
+                posted,
+                AgentToken(
+                    user_id=user.id,
+                    name="Synthetic token",
+                    token_hash=hash_agent_token(token),
+                    scope="write",
+                    expires_at=datetime.now(UTC) + timedelta(days=1),
+                ),
+            ]
+        )
+        db.flush()
+        owner_id, source_id, destination_id, posted_id = (
+            user.id,
+            source.id,
+            destination.id,
+            posted.id,
+        )
+        db.commit()
+
+    pairing_session: Queue[int] = Queue()
+    finish_pairing = Event()
+    original_update = TransactionRepository.update
+
+    def pause_pairing_after_update(
+        repository: TransactionRepository, transaction: Transaction, *, payload: dict[str, object]
+    ) -> Transaction:
+        updated = original_update(repository, transaction, payload=payload)
+        if updated.id == posted_id and "transfer_group_id" in payload:
+            pairing_session.put(
+                repository.db.execute(sa.text("SELECT pg_backend_pid()")).scalar_one()
+            )
+            assert finish_pairing.wait(timeout=15), "Timed out waiting to commit the pair"
+        return updated
+
+    monkeypatch.setattr(TransactionRepository, "update", pause_pairing_after_update)
+    batch = {
+        "id": str(uuid4()),
+        "dry_run": False,
+        "account_id": str(source_id),
+        "transactions": [
+            {
+                "action": "create",
+                "date": "2025-06-12",
+                "amount": "-10.00",
+                "description": "Synthetic transfer",
+                "transfer_account_id": str(destination_id),
+                "transfer_transaction_id": str(posted_id),
+            }
+        ],
+    }
+
+    with postgres_client(postgres_engine) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        pairing = pool.submit(
+            client.post,
+            "/api/v1/agent-batches",
+            headers={"Authorization": f"Bearer {token}"},
+            json=batch,
+        )
+        try:
+            pairing_pid = pairing_session.get(timeout=10)
+            mutation = pool.submit(
+                client.request,
+                method,
+                f"/api/v1/transactions/{posted_id}",
+                headers={"X-User-Id": str(owner_id)},
+                json={"amount": "50.00"} if method == "PATCH" else None,
+            )
+            # Confirm PostgreSQL is blocking the web request before the pair commits.
+            with postgres_engine.connect().execution_options(
+                isolation_level="AUTOCOMMIT"
+            ) as observer:
+                blocked_by_pairing = sa.text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                    "WHERE datname = current_database() "
+                    "AND :pairing_pid = ANY(pg_blocking_pids(pid)))"
+                )
+                deadline = monotonic() + 10
+                while not observer.scalar(blocked_by_pairing, {"pairing_pid": pairing_pid}):
+                    assert not mutation.done() and monotonic() < deadline, (
+                        "Web request did not wait for the in-flight agent pairing"
+                    )
+                    sleep(0.01)
+        finally:
+            finish_pairing.set()
+        applied, edited = pairing.result(timeout=10), mutation.result(timeout=10)
+
+    assert applied.status_code == 200, applied.text
+    with Session(postgres_engine) as db:
+        legs = db.scalars(sa.select(Transaction).order_by(Transaction.amount)).all()
+        if method == "DELETE":
+            assert edited.status_code == 204, edited.text
+            assert len(legs) == 0, "Deleting a paired leg must remove the entire transfer"
+        else:
+            assert edited.status_code == 409, edited.text
+            assert [leg.amount for leg in legs] == [Decimal("-10.00"), Decimal("10.00")]
+            assert legs[0].transfer_group_id == legs[1].transfer_group_id is not None
 
 
 def test_should_run_alembic_when_the_database_password_uses_url_escapes(

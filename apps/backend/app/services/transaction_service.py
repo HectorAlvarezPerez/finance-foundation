@@ -12,6 +12,7 @@ from app.repositories.account_repository import AccountRepository
 from app.repositories.categorization_rule_repository import CategorizationRuleRepository
 from app.repositories.category_repository import CategoryRepository
 from app.repositories.transaction_repository import TransactionRepository
+from app.repositories.user_repository import UserRepository
 from app.schemas.transactions import (
     TransactionCreate,
     TransactionListResponse,
@@ -73,6 +74,8 @@ class TransactionService:
     def get_transaction(
         self, *, user_id: uuid.UUID, transaction_id: uuid.UUID, for_update: bool = False
     ) -> Transaction:
+        if for_update:
+            UserRepository(self.db).lock_for_write(user_id=user_id)
         transaction = self.repository.get_for_user(
             user_id=user_id, transaction_id=transaction_id, for_update=for_update
         )
@@ -155,7 +158,9 @@ class TransactionService:
         return transaction
 
     def delete_transaction(self, *, user_id: uuid.UUID, transaction_id: uuid.UUID) -> None:
-        transaction = self.get_transaction(user_id=user_id, transaction_id=transaction_id)
+        transaction = self.get_transaction(
+            user_id=user_id, transaction_id=transaction_id, for_update=True
+        )
         self._require_mutable(transaction)
         if transaction.transfer_group_id is not None:
             self._require_mutable_transfer_legs(transaction)
