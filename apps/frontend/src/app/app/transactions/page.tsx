@@ -38,6 +38,7 @@ import { ListSkeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { apiRequest } from "@/lib/api";
+import { IMPORT_DIALOG_STORAGE_KEY, IMPORT_PREVIEW_STORAGE_KEY } from "@/lib/import-drafts";
 import { formatDate } from "@/lib/format";
 import type { Account, Category, PaginatedResponse, Transaction } from "@/lib/types";
 
@@ -111,8 +112,6 @@ type PersistedImportDialogState = {
 };
 
 const IMPORT_FILE_EXTENSIONS = [".csv", ".xlsx", ".xlsm", ".xltx", ".xltm"];
-const IMPORT_PREVIEW_STORAGE_KEY = "transactions-import-preview-v1";
-const IMPORT_DIALOG_STORAGE_KEY = "transactions-import-dialog-v1";
 
 function parseCategoryType(
   value: string | null,

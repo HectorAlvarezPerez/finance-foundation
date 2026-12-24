@@ -4,11 +4,13 @@ import random
 from calendar import monthrange
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select
 
+from app.core.config import settings as app_settings
 from app.core.security import hash_password
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, engine
 from app.models.account import Account
 from app.models.budget import Budget
 from app.models.category import Category
@@ -33,6 +35,15 @@ def add_months(base_date: date, offset: int) -> date:
 
 
 def seed_demo_data() -> None:
+    if app_settings.app_env.strip().lower() == "production":
+        raise SystemExit("Demo data cannot be seeded in production.")
+
+    if engine.dialect.name != "sqlite" or Path(engine.url.database or "").name not in {
+        "demo-app.db",
+        "e2e-app.db",
+    }:
+        raise SystemExit("Demo data requires a dedicated demo-app.db or e2e-app.db database.")
+
     today = date.today()
 
     with SessionLocal() as session:

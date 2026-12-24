@@ -89,7 +89,7 @@ npm run demo:start
 
 Esto hace lo siguiente:
 
-1. recrea la base demo local `apps/backend/dev-app.db`
+1. recrea la base demo local `apps/backend/demo-app.db`
 2. aplica migraciones
 3. siembra los datos demo
 4. builda el frontend
@@ -103,63 +103,12 @@ Credenciales demo:
 - email: `demo@finance-foundation.app`
 - password: `Demo12345`
 
-## Scripts `.sh`
+Usa `npm run demo:db` para recrear y sembrar solo la base demo, o
+`npm run demo:setup` para preparar también el frontend. El botón de acceso demo
+se incluye en el frontend que preparan la demo y Playwright.
 
-Los scripts de [scripts](scripts) no se ejecutan solos; corren cuando los invoca un comando npm o cuando los lanzas explícitamente.
-
-### `scripts/demo-setup.sh`
-
-Se usa en:
-
-- `npm run demo:setup`
-- `npm run demo:start`
-
-Responsabilidad:
-
-- borrar `apps/backend/dev-app.db`
-- aplicar migraciones
-- ejecutar la seed demo
-- hacer build del frontend apuntando a la API demo
-
-### `scripts/demo-backend.sh`
-
-Se usa en:
-
-- `npm run demo:backend`
-- `npm run demo:start`
-
-Responsabilidad:
-
-- arrancar el backend demo usando `apps/backend/dev-app.db`
-
-### `scripts/demo-frontend.sh`
-
-Se usa en:
-
-- `npm run demo:frontend`
-- `npm run demo:start`
-
-Responsabilidad:
-
-- arrancar el frontend demo compilado en `3100`
-
-### `scripts/e2e-backend.sh`
-
-Se usa en:
-
-- `npm run test:e2e`
-
-Responsabilidad:
-
-- crear una base aislada para E2E: `apps/backend/e2e-app.db`
-- aplicar migraciones
-- sembrar los datos demo
-- arrancar el backend temporal para Playwright
-
-Importante:
-
-- este backend E2E está separado del backend demo
-- los tests de Playwright no deberían contaminar `dev-app.db`
+Playwright usa `apps/backend/e2e-app.db` y exige sus propios procesos de backend
+y frontend.
 
 ## Tests y calidad
 
@@ -222,13 +171,13 @@ e instala Chromium antes de lanzar Playwright.
 
 - Los artefactos de Playwright se guardan dentro de `apps/frontend/.playwright/`.
 - No deberían versionarse.
-- La demo local usa `apps/backend/dev-app.db`.
+- La demo local usa `apps/backend/demo-app.db`.
 - Los tests E2E usan `apps/backend/e2e-app.db`.
 
 ## Despliegue
 
 Construye las imágenes con `apps/backend/Dockerfile` y `apps/frontend/Dockerfile`.
-En el build del frontend, indica la URL pública de la API con
+En el build del frontend, deja `NEXT_PUBLIC_ENABLE_DEMO_LOGIN` sin configurar e indica la URL pública de la API con
 `NEXT_PUBLIC_API_BASE_URL` (por ejemplo, `https://finanzas.example.com/api/v1`).
 Sirve el frontend y la API bajo HTTPS en el mismo sitio.
 

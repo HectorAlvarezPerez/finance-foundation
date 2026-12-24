@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { apiRequest, ApiError } from "@/lib/api";
+import { clearImportDrafts } from "@/lib/import-drafts";
 import type { AuthLoginRequest, AuthRegisterRequest, AuthStatus, User } from "@/lib/types";
 
 type AuthContextValue = {
@@ -43,6 +44,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         requestError instanceof ApiError &&
         (requestError.status === 401 || requestError.status === 404)
       ) {
+        clearImportDrafts();
         setUser(null);
         setError(null);
         setStatus("unauthenticated");
@@ -102,6 +104,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       method: "POST",
       skipJson: true,
     });
+    clearImportDrafts();
     setUser(null);
     setStatus("unauthenticated");
   }
@@ -112,6 +115,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       method: "DELETE",
       skipJson: true,
     });
+    clearImportDrafts();
     setUser(null);
     setStatus("unauthenticated");
   }

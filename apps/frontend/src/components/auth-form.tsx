@@ -25,6 +25,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const [registrationEnabled, setRegistrationEnabled] = useState(false);
 
   const isLogin = mode === "login";
+  const demoLoginEnabled = process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN === "true";
   const registrationClosed = !registrationEnabled;
 
   useEffect(() => {
@@ -181,7 +182,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
             </p>
           </form>
 
-          {isLogin ? (
+          {isLogin && demoLoginEnabled ? (
             <div className="px-6 pb-6">
               <div className="relative">
                 <div className="absolute inset-0 flex items-center">

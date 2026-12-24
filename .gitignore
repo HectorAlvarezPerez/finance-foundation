@@ -1,3 +1,20 @@
+# Bank statements and exports. Keep synthetic test fixtures tracked.
+*.pdf
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.xlsm
+*.xltx
+*.xltm
+*.ods
+*.ofx
+*.qfx
+*.qif
+*.mt940
+*.camt
+!**/tests/**/fixtures/**
+
 .DS_Store
 .env
 .env.*
@@ -26,6 +43,16 @@ playwright-report/
 test-results/
 *.log
 *.db
+*.db-*
+*.db.bak
+*.sqlite
+*.sqlite-*
+*.sqlite.bak
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.bak
+*.sql
+*.env
 .playwright-cli/
 output/playwright/*
 apps/backend/tmp/

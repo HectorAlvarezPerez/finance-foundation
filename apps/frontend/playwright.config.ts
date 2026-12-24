@@ -13,7 +13,7 @@ export default defineConfig({
     ["html", { outputFolder: "./.playwright/report", open: "never" }],
   ],
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: "http://localhost:13200",
     trace: "on-first-retry",
     screenshot: "only-on-failure",
     video: "retain-on-failure",
@@ -27,14 +27,14 @@ export default defineConfig({
   webServer: [
     {
       command: "bash -lc 'cd ../.. && npm run e2e:backend'",
-      url: "http://localhost:8000/api/v1/health",
+      url: "http://localhost:18200/api/v1/health",
       reuseExistingServer: false,
       timeout: 30000,
     },
     {
       command:
-        "bash -lc 'unset npm_config_prefix && source ~/.nvm/nvm.sh || true && nvm use 20 || true && cd ../.. && NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1 npm --workspace apps/frontend run dev'",
-      url: "http://localhost:3000/login",
+        "bash -lc 'unset npm_config_prefix && source ~/.nvm/nvm.sh || true && nvm use 20 || true && cd ../.. && NEXT_PUBLIC_ENABLE_DEMO_LOGIN=true NEXT_PUBLIC_API_BASE_URL=http://localhost:18200/api/v1 npm --workspace apps/frontend run dev -- --hostname 127.0.0.1 --port 13200'",
+      url: "http://localhost:13200/login",
       reuseExistingServer: false,
       timeout: 60000,
     },
