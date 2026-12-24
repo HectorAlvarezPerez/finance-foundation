@@ -28,7 +28,9 @@ def production_environment(monkeypatch, tmp_path):
     ],
     ids=["default-secret", "short-secret", "known-secret", "dev-header", "insecure-cookie"],
 )
-def test_should_refuse_to_start_when_production_auth_settings_are_unsafe(variable, value):
+def test_should_refuse_to_start_when_production_auth_settings_are_unsafe(
+    variable, value, tmp_path
+):
     environment = os.environ.copy()
     if value is None:
         environment.pop(variable)
@@ -38,6 +40,7 @@ def test_should_refuse_to_start_when_production_auth_settings_are_unsafe(variabl
     result = subprocess.run(
         [sys.executable, "-c", "from app.main import app"],
         env=environment,
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=10,
@@ -49,7 +52,7 @@ def test_should_refuse_to_start_when_production_auth_settings_are_unsafe(variabl
 
 
 @pytest.mark.usefixtures("production_environment")
-def test_should_hide_docs_and_set_secure_cookie_when_running_in_production():
+def test_should_hide_docs_and_set_secure_cookie_when_running_in_production(tmp_path):
     result = subprocess.run(
         [
             sys.executable,
@@ -77,6 +80,7 @@ response = client.post(
 assert response.status_code == 200 and "; Secure" in response.headers["set-cookie"]
 """.strip(),
         ],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=10,
