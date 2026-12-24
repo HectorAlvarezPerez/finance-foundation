@@ -71,6 +71,7 @@ export default function DashboardPage() {
   const accountMap = new Map(state.accounts?.items.map((account) => [account.id, account]) ?? []);
   const categoryMap = new Map(state.categories?.items.map((category) => [category.id, category]) ?? []);
   const defaultCurrency = state.accounts?.items[0]?.currency ?? "EUR";
+  const netWorthCurrency = state.netWorth?.currency ?? defaultCurrency;
   const relevantBudgets = useMemo(
     () => state.budgets?.items ?? [],
     [state.budgets?.items],
@@ -78,25 +79,19 @@ export default function DashboardPage() {
 
   const totals = useMemo(() => {
     const monthBucket = state.insights?.monthly_comparison.find((bucket) => bucket.month_key === currentMonthKey);
-    const balanceByAccount = new Map(
-      state.insights?.account_balances.map((account) => [account.account_id, Number(account.total)]) ?? [],
-    );
 
     return {
       income: Number(monthBucket?.income ?? 0),
       expenses: Number(monthBucket?.expenses ?? 0),
-      netWorth: (state.accounts?.items ?? []).reduce(
-        (sum, account) => sum + (balanceByAccount.get(account.id) ?? 0),
-        0,
-      ),
+      accountsValue: Number(state.netWorth?.accounts_value ?? 0),
       activeBudgetCount: relevantBudgets.length,
     };
-  }, [currentMonthKey, relevantBudgets.length, state.accounts, state.insights]);
+  }, [currentMonthKey, relevantBudgets.length, state.insights, state.netWorth]);
 
   const summary = [
     {
       label: "Patrimonio total",
-      value: <AmountValue amount={totals.netWorth} currency={defaultCurrency} className="text-2xl" />,
+      value: <AmountValue amount={totals.accountsValue} currency={netWorthCurrency} className="text-2xl" />,
       detail: `${state.accounts?.total ?? 0} cuentas`,
       icon: <Wallet className="h-5 w-5" />,
       accentClass: "text-[var(--app-accent)]",
@@ -164,7 +159,7 @@ export default function DashboardPage() {
           </div>
 
           {state.netWorth ? (
-            <NetWorthCard netWorth={state.netWorth} currency={defaultCurrency} />
+            <NetWorthCard netWorth={state.netWorth} currency={netWorthCurrency} />
           ) : null}
 
           <div className="mt-8 grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">

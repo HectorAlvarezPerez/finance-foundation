@@ -1,5 +1,9 @@
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
+import type { InsightsSummary } from "@finance-foundation/shared";
+
+export type PayflowMonthlyInsight = NonNullable<InsightsSummary["payflow"]>;
+
 export type {
   Account,
   AccountCreate,

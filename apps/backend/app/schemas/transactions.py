@@ -45,6 +45,11 @@ class TransactionRead(ORMBaseModel):
     description: str
     notes: str | None
     transfer_group_id: uuid.UUID | None
+    payflow_role: Literal["expense", "settlement"] | None
+    payflow_gross_amount: Decimal | None
+    payflow_full_net_amount: Decimal | None
+    payflow_savings_amount: Decimal | None
+    payflow_reimbursement_amount: Decimal | None
     created_at: datetime
     updated_at: datetime
 

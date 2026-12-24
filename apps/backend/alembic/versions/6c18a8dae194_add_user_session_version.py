@@ -1,7 +1,7 @@
 """Add the user session version.
 
 Revision ID: 6c18a8dae194
-Revises: f6b7c8d90123
+Revises: 7a1f2c3d4e5f
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "6c18a8dae194"
-down_revision = "f6b7c8d90123"
+down_revision = "7a1f2c3d4e5f"
 branch_labels = None
 depends_on = None
 

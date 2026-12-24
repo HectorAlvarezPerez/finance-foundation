@@ -349,6 +349,248 @@ def test_net_worth_endpoint(client, user_id) -> None:
     assert data["history"][1]["value"] == "800.00"
 
 
+def _create_net_worth_account(
+    client,
+    user_id,
+    *,
+    name: str,
+    account_type: str,
+    currency: str = "EUR",
+) -> str:
+    response = client.post(
+        "/api/v1/accounts",
+        headers={"X-User-Id": str(user_id)},
+        json={
+            "name": name,
+            "bank_name": "Test bank",
+            "type": account_type,
+            "currency": currency,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def _create_net_worth_transaction(
+    client,
+    user_id,
+    *,
+    account_id: str,
+    transaction_date: str,
+    amount: str,
+    currency: str = "EUR",
+) -> None:
+    response = client.post(
+        "/api/v1/transactions",
+        headers={"X-User-Id": str(user_id)},
+        json={
+            "account_id": account_id,
+            "category_id": None,
+            "date": transaction_date,
+            "amount": amount,
+            "currency": currency,
+            "description": "Movimiento de patrimonio",
+        },
+    )
+    assert response.status_code == 201, response.text
+
+
+def test_net_worth_excludes_brokerage_account_and_history(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    brokerage_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Broker",
+        account_type="brokerage",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=brokerage_id,
+        transaction_date="2026-01-10",
+        amount="500.00",
+    )
+
+    data = client.get("/api/v1/insights/net-worth", headers=headers).json()
+
+    assert data["accounts_value"] == "0.00"
+    assert data["net_worth"] == "0.00"
+    assert data["history"] == []
+
+
+def test_net_worth_history_skips_brokerage_only_later_month(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    checking_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Checking",
+        account_type="checking",
+    )
+    brokerage_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Broker",
+        account_type="brokerage",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=checking_id,
+        transaction_date="2026-01-10",
+        amount="1000.00",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=brokerage_id,
+        transaction_date="2026-02-10",
+        amount="500.00",
+    )
+
+    data = client.get("/api/v1/insights/net-worth", headers=headers).json()
+
+    assert data["accounts_value"] == "1000.00"
+    assert [point["month_key"] for point in data["history"]] == ["2026-01"]
+    assert data["history"][0]["value"] == "1000.00"
+
+
+def test_net_worth_excludes_usd_brokerage_before_fx_conversion(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    settings_response = client.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={"default_currency": "EUR", "locale": "es-ES", "theme": "light"},
+    )
+    assert settings_response.status_code == 200, settings_response.text
+
+    brokerage_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="USD broker",
+        account_type="brokerage",
+        currency="USD",
+    )
+    checking_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="EUR checking",
+        account_type="checking",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=brokerage_id,
+        transaction_date="2026-01-05",
+        amount="500.00",
+        currency="USD",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=checking_id,
+        transaction_date="2026-01-10",
+        amount="1000.00",
+    )
+    rate_response = client.post(
+        "/api/v1/fx/rates",
+        headers=headers,
+        json={"from_currency": "USD", "to_currency": "EUR", "rate": "0.9"},
+    )
+    assert rate_response.status_code == 201, rate_response.text
+
+    data = client.get("/api/v1/insights/net-worth", headers=headers).json()
+
+    assert data["currency"] == "EUR"
+    assert data["accounts_value"] == "1000.00"
+    assert [point["month_key"] for point in data["history"]] == ["2026-01"]
+    assert data["history"][0]["value"] == "1000.00"
+
+
+def _create_net_worth_holding(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    holding_response = client.post(
+        "/api/v1/portfolio/holdings",
+        headers=headers,
+        json={
+            "asset_name": "Test ETF",
+            "asset_symbol": "TEST",
+            "asset_type": "etf",
+            "quantity": "5",
+            "average_buy_price": "100.0000",
+            "currency": "EUR",
+        },
+    )
+    assert holding_response.status_code == 201, holding_response.text
+    price_response = client.post(
+        f"/api/v1/portfolio/holdings/{holding_response.json()['id']}/price",
+        headers=headers,
+        json={"price": "110.0000"},
+    )
+    assert price_response.status_code == 200, price_response.text
+
+
+def test_net_worth_counts_holdings_once_with_mixed_accounts(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    checking_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Checking",
+        account_type="checking",
+    )
+    brokerage_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Broker",
+        account_type="brokerage",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=checking_id,
+        transaction_date="2026-01-10",
+        amount="1000.00",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=brokerage_id,
+        transaction_date="2026-01-11",
+        amount="500.00",
+    )
+    _create_net_worth_holding(client, user_id)
+
+    data = client.get("/api/v1/insights/net-worth", headers=headers).json()
+
+    assert data["accounts_value"] == "1000.00"
+    assert data["investments_value"] == "550.00"
+    assert data["net_worth"] == "1550.00"
+
+
+def test_net_worth_keeps_holdings_without_eligible_accounts(client, user_id) -> None:
+    headers = {"X-User-Id": str(user_id)}
+    brokerage_id = _create_net_worth_account(
+        client,
+        user_id,
+        name="Broker",
+        account_type="brokerage",
+    )
+    _create_net_worth_transaction(
+        client,
+        user_id,
+        account_id=brokerage_id,
+        transaction_date="2026-01-10",
+        amount="500.00",
+    )
+    _create_net_worth_holding(client, user_id)
+
+    data = client.get("/api/v1/insights/net-worth", headers=headers).json()
+
+    assert data["accounts_value"] == "0.00"
+    assert data["investments_value"] == "550.00"
+    assert data["net_worth"] == "550.00"
+    assert data["history"] == []
+
+
 def test_subscriptions_detection(client, user_id) -> None:
     headers = {"X-User-Id": str(user_id)}
     account_id = client.post(

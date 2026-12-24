@@ -39,7 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useToast } from "@/components/ui/toast";
 import { apiRequest } from "@/lib/api";
 import { IMPORT_DIALOG_STORAGE_KEY, IMPORT_PREVIEW_STORAGE_KEY } from "@/lib/import-drafts";
-import { formatDate } from "@/lib/format";
+import { formatCurrency, formatDate } from "@/lib/format";
 import type { Account, Category, PaginatedResponse, Transaction } from "@/lib/types";
 
 const fetcher = <T,>(url: string) => apiRequest<T>(url);
@@ -237,9 +237,10 @@ function TransactionsContent() {
     () => categories.filter((c) => c.type === transactionKind),
     [categories, transactionKind],
   );
+  const selectableTransactions = transactions.filter((transaction) => !transaction.payflow_role);
   const allVisibleSelected =
-    transactions.length > 0 &&
-    transactions.every((transaction) => selectedIds.includes(transaction.id));
+    selectableTransactions.length > 0 &&
+    selectableTransactions.every((transaction) => selectedIds.includes(transaction.id));
 
   const reviewStats = useMemo(() => {
     if (!importPreview) {
@@ -747,6 +748,9 @@ function TransactionsContent() {
   }
 
   function toggleSelection(transactionId: string) {
+    if (transactions.some((transaction) => transaction.id === transactionId && transaction.payflow_role)) {
+      return;
+    }
     setSelectedIds((current) =>
       current.includes(transactionId)
         ? current.filter((id) => id !== transactionId)
@@ -757,8 +761,13 @@ function TransactionsContent() {
   function toggleSelectAll() {
     setSelectedIds((current) =>
       allVisibleSelected
-        ? current.filter((id) => !transactions.some((transaction) => transaction.id === id))
-        : [...current, ...transactions.map((t) => t.id).filter((id) => !current.includes(id))],
+        ? current.filter((id) => !selectableTransactions.some((transaction) => transaction.id === id))
+        : [
+            ...current,
+            ...selectableTransactions
+              .map((transaction) => transaction.id)
+              .filter((id) => !current.includes(id)),
+          ],
     );
   }
 
@@ -1791,14 +1800,16 @@ function TransactionsContent() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0 space-y-1">
-                            <label className="inline-flex items-center gap-2 text-xs text-[var(--app-muted)]">
-                              <input
-                                type="checkbox"
-                                checked={selectedIds.includes(transaction.id)}
-                                onChange={() => toggleSelection(transaction.id)}
-                              />
-                              Seleccionar
-                            </label>
+                            {!transaction.payflow_role ? (
+                              <label className="inline-flex items-center gap-2 text-xs text-[var(--app-muted)]">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedIds.includes(transaction.id)}
+                                  onChange={() => toggleSelection(transaction.id)}
+                                />
+                                Seleccionar
+                              </label>
+                            ) : null}
                             <div className="flex items-center gap-2">
                               <p className="font-medium">{transaction.description}</p>
                               {transaction.transfer_group_id ? (
@@ -1818,29 +1829,31 @@ function TransactionsContent() {
                               currency={transaction.currency}
                               className="shrink-0 text-sm"
                             />
-                            <ActionMenu
-                              label={transaction.description}
-                              ariaLabel={`Acciones de transacción ${transaction.description}`}
-                              actions={[
-                                {
-                                  label: "Editar",
-                                  icon: <Pencil className="h-4 w-4" />,
-                                  onClick: () => handleOpenEdit(transaction),
-                                },
-                                {
-                                  label: "Duplicar",
-                                  icon: <Copy className="h-4 w-4" />,
-                                  onClick: () => handleOpenDuplicate(transaction),
-                                },
-                                {
-                                  label: "Eliminar",
-                                  icon: <Trash2 className="h-4 w-4" />,
-                                  onClick: () =>
-                                    setConfirmDelete({ open: true, ids: [transaction.id] }),
-                                  danger: true,
-                                },
-                              ]}
-                            />
+                            {!transaction.payflow_role ? (
+                              <ActionMenu
+                                label={transaction.description}
+                                ariaLabel={`Acciones de transacción ${transaction.description}`}
+                                actions={[
+                                  {
+                                    label: "Editar",
+                                    icon: <Pencil className="h-4 w-4" />,
+                                    onClick: () => handleOpenEdit(transaction),
+                                  },
+                                  {
+                                    label: "Duplicar",
+                                    icon: <Copy className="h-4 w-4" />,
+                                    onClick: () => handleOpenDuplicate(transaction),
+                                  },
+                                  {
+                                    label: "Eliminar",
+                                    icon: <Trash2 className="h-4 w-4" />,
+                                    onClick: () =>
+                                      setConfirmDelete({ open: true, ids: [transaction.id] }),
+                                    danger: true,
+                                  },
+                                ]}
+                              />
+                            ) : null}
                           </div>
                         </div>
                         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1848,6 +1861,10 @@ function TransactionsContent() {
                             {formatDate(transaction.date)}
                           </span>
                         </div>
+                        <PayflowTransactionContext
+                          transaction={transaction}
+                          locale={settings?.locale || "es-ES"}
+                        />
                         {transaction.notes ? (
                           <p className="mt-3 text-xs text-[var(--app-muted)]">{transaction.notes}</p>
                         ) : null}
@@ -1864,6 +1881,7 @@ function TransactionsContent() {
                               type="checkbox"
                               checked={allVisibleSelected}
                               onChange={toggleSelectAll}
+                              disabled={selectableTransactions.length === 0}
                               aria-label="Seleccionar todas"
                             />
                           </TableHead>
@@ -1878,12 +1896,14 @@ function TransactionsContent() {
                         {transactions.map((transaction) => (
                           <TableRow key={transaction.id}>
                             <TableCell>
-                              <input
-                                type="checkbox"
-                                checked={selectedIds.includes(transaction.id)}
-                                onChange={() => toggleSelection(transaction.id)}
-                                aria-label={`Seleccionar ${transaction.description}`}
-                              />
+                              {!transaction.payflow_role ? (
+                                <input
+                                  type="checkbox"
+                                  checked={selectedIds.includes(transaction.id)}
+                                  onChange={() => toggleSelection(transaction.id)}
+                                  aria-label={`Seleccionar ${transaction.description}`}
+                                />
+                              ) : null}
                             </TableCell>
                             <TableCell>
                               <div className="space-y-1 overflow-hidden">
@@ -1900,6 +1920,10 @@ function TransactionsContent() {
                                     {transaction.notes}
                                   </p>
                                 ) : null}
+                                <PayflowTransactionContext
+                                  transaction={transaction}
+                                  locale={settings?.locale || "es-ES"}
+                                />
                               </div>
                             </TableCell>
                             <TableCell className="truncate">
@@ -1914,29 +1938,31 @@ function TransactionsContent() {
                             <TableCell className="text-right">
                               <div className="flex items-center justify-end gap-2">
                                 <AmountValue amount={transaction.amount} currency={transaction.currency} />
-                                <ActionMenu
-                                  label={transaction.description}
-                                  ariaLabel={`Acciones de transacción ${transaction.description}`}
-                                  actions={[
-                                    {
-                                      label: "Editar",
-                                      icon: <Pencil className="h-4 w-4" />,
-                                      onClick: () => handleOpenEdit(transaction),
-                                    },
-                                    {
-                                      label: "Duplicar",
-                                      icon: <Copy className="h-4 w-4" />,
-                                      onClick: () => handleOpenDuplicate(transaction),
-                                    },
-                                    {
-                                      label: "Eliminar",
-                                      icon: <Trash2 className="h-4 w-4" />,
-                                      onClick: () =>
-                                        setConfirmDelete({ open: true, ids: [transaction.id] }),
-                                      danger: true,
-                                    },
-                                  ]}
-                                />
+                                {!transaction.payflow_role ? (
+                                  <ActionMenu
+                                    label={transaction.description}
+                                    ariaLabel={`Acciones de transacción ${transaction.description}`}
+                                    actions={[
+                                      {
+                                        label: "Editar",
+                                        icon: <Pencil className="h-4 w-4" />,
+                                        onClick: () => handleOpenEdit(transaction),
+                                      },
+                                      {
+                                        label: "Duplicar",
+                                        icon: <Copy className="h-4 w-4" />,
+                                        onClick: () => handleOpenDuplicate(transaction),
+                                      },
+                                      {
+                                        label: "Eliminar",
+                                        icon: <Trash2 className="h-4 w-4" />,
+                                        onClick: () =>
+                                          setConfirmDelete({ open: true, ids: [transaction.id] }),
+                                        danger: true,
+                                      },
+                                    ]}
+                                  />
+                                ) : null}
                               </div>
                             </TableCell>
                           </TableRow>
@@ -1967,6 +1993,51 @@ function TransactionsContent() {
             </CardContent>
           </Card>
         )}
+      </div>
+    </div>
+  );
+}
+
+function PayflowTransactionContext({
+  transaction,
+  locale,
+}: {
+  transaction: Transaction;
+  locale: string;
+}) {
+  if (!transaction.payflow_role) {
+    return null;
+  }
+
+  if (transaction.payflow_role === "settlement") {
+    return (
+      <p className="mt-2 text-xs font-medium text-[var(--app-accent)]">
+        Payflow · liquidación neta · solo lectura
+      </p>
+    );
+  }
+
+  const values = [
+    ["Bruto", transaction.payflow_gross_amount],
+    ["Neto Payflow", transaction.payflow_full_net_amount],
+    ["Tu gasto", Math.abs(Number(transaction.amount))],
+    ["Ahorro", transaction.payflow_savings_amount],
+  ] as const;
+
+  return (
+    <div className="mt-2 space-y-1 text-xs text-[var(--app-muted)]">
+      <p className="font-medium text-[var(--app-accent)]">Payflow · solo lectura</p>
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        {values.map(([label, value]) => (
+          <span key={label}>
+            {label} {formatCurrency(Number(value ?? 0), transaction.currency, locale)}
+          </span>
+        ))}
+        {Number(transaction.payflow_reimbursement_amount ?? 0) > 0 ? (
+          <span>
+            Reembolso {formatCurrency(Number(transaction.payflow_reimbursement_amount), transaction.currency, locale)}
+          </span>
+        ) : null}
       </div>
     </div>
   );

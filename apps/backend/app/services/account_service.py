@@ -2,10 +2,12 @@ import uuid
 from datetime import date
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.account import Account
+from app.models.transaction import Transaction
 from app.repositories.account_repository import AccountRepository
 from app.repositories.transaction_repository import TransactionRepository
 from app.schemas.accounts import AccountCreate, AccountListResponse, AccountRead, AccountUpdate
@@ -92,6 +94,20 @@ class AccountService:
 
     def delete_account(self, *, user_id: uuid.UUID, account_id: uuid.UUID) -> None:
         account = self.get_account(user_id=user_id, account_id=account_id)
+        payflow_transaction_id = self.db.scalar(
+            select(Transaction.id)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.account_id == account.id,
+                Transaction.payflow_role.is_not(None),
+            )
+            .limit(1)
+        )
+        if payflow_transaction_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Payflow history is read-only",
+            )
         try:
             self.transaction_repository.delete_for_account(user_id=user_id, account_id=account.id)
             self.repository.delete(account)

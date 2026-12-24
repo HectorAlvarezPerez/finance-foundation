@@ -1214,6 +1214,7 @@ export interface components {
             income: string;
             /** Monthly Comparison */
             monthly_comparison: components["schemas"]["InsightsMonthlyBucketRead"][];
+            payflow?: components["schemas"]["PayflowMonthlyInsightRead"] | null;
             /**
              * Savings Rate
              * @default 0
@@ -1256,6 +1257,19 @@ export interface components {
             investments_value: string;
             /** Net Worth */
             net_worth: string;
+        };
+        /** PayflowMonthlyInsightRead */
+        PayflowMonthlyInsightRead: {
+            /** Full Net Cost */
+            full_net_cost: string;
+            /** Gross Consumption */
+            gross_consumption: string;
+            /** Reimbursement */
+            reimbursement: string;
+            /** Savings */
+            savings: string;
+            /** Savings Rate */
+            savings_rate: string | null;
         };
         /** PortfolioHoldingRead */
         PortfolioHoldingRead: {
@@ -1577,6 +1591,16 @@ export interface components {
             id: string;
             /** Notes */
             notes: string | null;
+            /** Payflow Full Net Amount */
+            payflow_full_net_amount: string | null;
+            /** Payflow Gross Amount */
+            payflow_gross_amount: string | null;
+            /** Payflow Reimbursement Amount */
+            payflow_reimbursement_amount: string | null;
+            /** Payflow Role */
+            payflow_role: ("expense" | "settlement") | null;
+            /** Payflow Savings Amount */
+            payflow_savings_amount: string | null;
             /** Transfer Group Id */
             transfer_group_id: string | null;
             /**

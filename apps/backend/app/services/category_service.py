@@ -1,11 +1,13 @@
 import uuid
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.category import Category
 from app.models.enums import CategoryType
+from app.models.transaction import Transaction
 from app.repositories.category_repository import CategoryRepository
 from app.schemas.categories import (
     CategoryCreate,
@@ -97,6 +99,20 @@ class CategoryService:
 
     def delete_category(self, *, user_id: uuid.UUID, category_id: uuid.UUID) -> None:
         category = self.get_category(user_id=user_id, category_id=category_id)
+        payflow_transaction_id = self.db.scalar(
+            select(Transaction.id)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.category_id == category.id,
+                Transaction.payflow_role.is_not(None),
+            )
+            .limit(1)
+        )
+        if payflow_transaction_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Payflow history is read-only",
+            )
         try:
             self.repository.delete(category)
             self.db.commit()

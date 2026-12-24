@@ -73,6 +73,14 @@ class InsightsAccountBalanceRead(BaseModel):
     total: Decimal
 
 
+class PayflowMonthlyInsightRead(BaseModel):
+    gross_consumption: Decimal
+    full_net_cost: Decimal
+    savings: Decimal
+    savings_rate: Decimal | None
+    reimbursement: Decimal
+
+
 class InsightsMonthRead(BaseModel):
     month_key: str = Field(pattern=r"^\d{4}-\d{2}$")
     month_label: str
@@ -92,3 +100,4 @@ class InsightsSummaryRead(BaseModel):
     expense_categories: list[InsightsCategoryTotalRead] = Field(default_factory=list)
     daily_pacing: list[InsightsDailyPacingRead] = Field(default_factory=list)
     savings_rate: float = 0.0
+    payflow: PayflowMonthlyInsightRead | None = None

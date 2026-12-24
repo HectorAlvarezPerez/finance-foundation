@@ -58,6 +58,7 @@ export type InsightsTopCategory = components["schemas"]["InsightsTopCategoryRead
 export type InsightsMonthlyBucket = components["schemas"]["InsightsMonthlyBucketRead"];
 export type InsightsAccountBalance = components["schemas"]["InsightsAccountBalanceRead"];
 export type InsightsSummary = components["schemas"]["InsightsSummaryRead"];
+export type PayflowMonthlyInsight = components["schemas"]["PayflowMonthlyInsightRead"];
 export type NetWorth = components["schemas"]["NetWorthRead"];
 export type Subscriptions = components["schemas"]["SubscriptionsRead"];
 export type Subscription = components["schemas"]["SubscriptionRead"];

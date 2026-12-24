@@ -107,6 +107,7 @@ class TransactionService:
         payload: TransactionUpdate,
     ) -> Transaction:
         transaction = self.get_transaction(user_id=user_id, transaction_id=transaction_id)
+        self._require_mutable(transaction)
         updates = payload.model_dump(exclude_unset=True)
         if not updates:
             return transaction
@@ -126,6 +127,7 @@ class TransactionService:
 
     def delete_transaction(self, *, user_id: uuid.UUID, transaction_id: uuid.UUID) -> None:
         transaction = self.get_transaction(user_id=user_id, transaction_id=transaction_id)
+        self._require_mutable(transaction)
         if transaction.transfer_group_id is not None:
             # Deleting one leg of a transfer removes both legs.
             self.repository.delete_group(
@@ -135,6 +137,13 @@ class TransactionService:
         else:
             self.repository.delete(transaction)
         self.db.commit()
+
+    def _require_mutable(self, transaction: Transaction) -> None:
+        if transaction.payflow_role is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Payflow history is read-only",
+            )
 
     def create_transfer(self, *, user_id: uuid.UUID, payload: TransferCreate) -> list[Transaction]:
         if payload.from_account_id == payload.to_account_id:

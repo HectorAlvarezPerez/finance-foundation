@@ -3,11 +3,11 @@ import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.models.account import Account
 from app.models.category import Category
-from app.models.enums import CategoryType
+from app.models.enums import AccountType, CategoryType
 from app.models.transaction import Transaction
 from app.repositories.account_repository import AccountRepository
 from app.repositories.category_repository import CategoryRepository
@@ -21,6 +21,7 @@ from app.schemas.insights import (
     InsightsSummaryRead,
     InsightsTopCategoryRead,
     NetWorthPointRead,
+    PayflowMonthlyInsightRead,
     SubscriptionRead,
 )
 from app.services.fx_service import CurrencyConverter
@@ -41,6 +42,29 @@ class InsightsDataSnapshot:
     accounts: list[Account]
     categories: list[Category]
     transactions: list[Transaction]
+
+
+def build_payflow_monthly_insight(
+    *,
+    gross: Decimal,
+    full_net: Decimal,
+    personal: Decimal,
+) -> PayflowMonthlyInsightRead:
+    savings = (gross - full_net).quantize(Decimal("0.01"))
+    reimbursement = (full_net - personal).quantize(Decimal("0.01"))
+    savings_rate = None
+    if gross != 0:
+        savings_rate = ((savings / gross) * Decimal("100")).quantize(
+            Decimal("0.01"),
+            rounding=ROUND_HALF_UP,
+        )
+    return PayflowMonthlyInsightRead(
+        gross_consumption=gross.quantize(Decimal("0.01")),
+        full_net_cost=full_net.quantize(Decimal("0.01")),
+        savings=savings,
+        savings_rate=savings_rate,
+        reimbursement=reimbursement,
+    )
 
 
 class InsightsService:
@@ -113,6 +137,10 @@ class InsightsService:
         )
         balance_by_account: defaultdict[uuid.UUID, Decimal] = defaultdict(lambda: Decimal("0.00"))
         monthly_buckets: dict[str, MonthlyBucket] = {}
+        payflow_gross = Decimal("0.00")
+        payflow_full_net = Decimal("0.00")
+        payflow_personal = Decimal("0.00")
+        payflow_expense_count = 0
 
         for transaction in transactions:
             # Account balances stay in each account's own currency; cash-flow
@@ -135,6 +163,20 @@ class InsightsService:
             in_scope = month_key is None or transaction_month_key == month_key
             if in_scope:
                 transaction_count += 1
+                if (
+                    month_key is not None
+                    and transaction.payflow_role == "expense"
+                    and transaction.payflow_gross_amount is not None
+                    and transaction.payflow_full_net_amount is not None
+                ):
+                    payflow_gross += abs(
+                        to_base(transaction.payflow_gross_amount, transaction.currency)
+                    )
+                    payflow_full_net += abs(
+                        to_base(transaction.payflow_full_net_amount, transaction.currency)
+                    )
+                    payflow_personal += abs(amount)
+                    payflow_expense_count += 1
 
             bucket = monthly_buckets.get(transaction_month_key)
             if bucket is None:
@@ -265,6 +307,14 @@ class InsightsService:
         if income > 0:
             savings_rate = max(0.0, float(((income - expenses) / income) * 100))
 
+        payflow = None
+        if month_key is not None and payflow_expense_count > 0:
+            payflow = build_payflow_monthly_insight(
+                gross=payflow_gross,
+                full_net=payflow_full_net,
+                personal=payflow_personal,
+            )
+
         return InsightsSummaryRead(
             income=income,
             expenses=expenses,
@@ -277,6 +327,7 @@ class InsightsService:
             expense_categories=expense_categories,
             daily_pacing=daily_pacing,
             savings_rate=round(savings_rate, 2),
+            payflow=payflow,
         )
 
     def get_net_worth_history(
@@ -287,12 +338,18 @@ class InsightsService:
         converter: "CurrencyConverter | None" = None,
         months: int = 12,
     ) -> tuple[Decimal, list[NetWorthPointRead]]:
-        """Cumulative cash balance (all accounts) at each month-end, in base currency.
+        """Cumulative eligible-account balance at each month-end, in base currency.
 
         Returns (current_accounts_value, monthly_history). Investment value is not
         reconstructable without price history, so it is added by the caller for the
         current figure only.
         """
+        accounts = self.account_repository.list_all_for_user(
+            user_id=user_id,
+        )
+        eligible_account_ids = {
+            account.id for account in accounts if account.type != AccountType.BROKERAGE
+        }
         transactions = self.transaction_repository.list_all_for_user(
             user_id=user_id,
             sort_by="date",
@@ -308,15 +365,15 @@ class InsightsService:
         running = Decimal("0.00")
         month_end: dict[str, Decimal] = {}
         for transaction in transactions:
+            if transaction.account_id not in eligible_account_ids:
+                continue
             running += to_base(transaction.amount, transaction.currency)
             month_end[transaction.date.strftime("%Y-%m")] = running
 
         history = [
             NetWorthPointRead(
                 month_key=month_key,
-                month_label=self.format_month_label_parts(
-                    int(month_key[:4]), int(month_key[5:7])
-                ),
+                month_label=self.format_month_label_parts(int(month_key[:4]), int(month_key[5:7])),
                 value=value,
             )
             for month_key, value in sorted(month_end.items())

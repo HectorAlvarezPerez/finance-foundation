@@ -1,4 +1,4 @@
-FROM python:3.12-slim AS builder
+FROM python:3.12-slim-bookworm AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -15,7 +15,7 @@ COPY apps/backend/app ./app
 COPY apps/backend/alembic ./alembic
 RUN uv sync --frozen --no-dev
 
-FROM python:3.12-slim AS runner
+FROM python:3.12-slim-bookworm AS runner
 
 ENV APP_ENV=production
 ENV PYTHONDONTWRITEBYTECODE=1
@@ -23,6 +23,17 @@ ENV PYTHONUNBUFFERED=1
 ENV PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends --yes ca-certificates curl \
+    && curl --fail --silent --show-error \
+      --output /usr/share/keyrings/postgresql-pgdg.asc \
+      https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && echo "deb [signed-by=/usr/share/keyrings/postgresql-pgdg.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install --no-install-recommends --yes postgresql-client-18 \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --system --uid 1001 appuser
 

@@ -20,6 +20,7 @@ import { AmountValue } from "@/components/amount-value";
 import { CashFlowChart } from "@/components/insights/cash-flow-chart";
 import { CategoryTreemap } from "@/components/insights/category-treemap";
 import { CumulativePacingChart } from "@/components/insights/cumulative-pacing-chart";
+import { PayflowSavingsCard } from "@/components/insights/payflow-savings-card";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { useSettings } from "@/components/settings-provider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -235,12 +236,12 @@ export default function InsightsPage() {
       bgClass: "bg-[var(--app-danger-soft)]",
     },
     {
-      title: "Transacciones",
-      value: String(analytics.transactionCount),
-      description: "Movimientos",
-      icon: <CreditCard className="h-5 w-5" />,
-      accentClass: "text-[var(--app-muted)]",
-      bgClass: "bg-[var(--app-muted-surface)]",
+      title: isTotalMode ? "Ahorro total" : "Ahorro del mes",
+      value: <AmountValue amount={analytics.income - analytics.expenses} currency={settings?.default_currency || "EUR"} className="text-2xl" />,
+      description: "Ingresos menos gastos",
+      icon: <Wallet className="h-5 w-5" />,
+      accentClass: analytics.income >= analytics.expenses ? "text-[var(--app-success)]" : "text-[var(--app-danger)]",
+      bgClass: analytics.income >= analytics.expenses ? "bg-[var(--app-success-soft)]" : "bg-[var(--app-danger-soft)]",
     },
     {
       title: "Tasa de ahorro",
@@ -351,6 +352,14 @@ export default function InsightsPage() {
               </Card>
             ))}
           </div>
+
+          {!isTotalMode && summary?.payflow ? (
+            <PayflowSavingsCard
+              insight={summary.payflow}
+              currency={settings?.default_currency || "EUR"}
+              locale={settings?.locale || "es-ES"}
+            />
+          ) : null}
 
           {!isTotalMode ? (
             <div className="animate-slideUp stagger-4">

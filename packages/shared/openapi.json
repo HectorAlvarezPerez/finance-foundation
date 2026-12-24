@@ -1671,6 +1671,16 @@
             "title": "Monthly Comparison",
             "type": "array"
           },
+          "payflow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PayflowMonthlyInsightRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "savings_rate": {
             "default": 0.0,
             "title": "Savings Rate",
@@ -1805,6 +1815,51 @@
           "history"
         ],
         "title": "NetWorthRead",
+        "type": "object"
+      },
+      "PayflowMonthlyInsightRead": {
+        "properties": {
+          "full_net_cost": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Full Net Cost",
+            "type": "string"
+          },
+          "gross_consumption": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Gross Consumption",
+            "type": "string"
+          },
+          "reimbursement": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Reimbursement",
+            "type": "string"
+          },
+          "savings": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Savings",
+            "type": "string"
+          },
+          "savings_rate": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Savings Rate"
+          }
+        },
+        "required": [
+          "gross_consumption",
+          "full_net_cost",
+          "savings",
+          "savings_rate",
+          "reimbursement"
+        ],
+        "title": "PayflowMonthlyInsightRead",
         "type": "object"
       },
       "PortfolioHoldingRead": {
@@ -2748,6 +2803,69 @@
             ],
             "title": "Notes"
           },
+          "payflow_full_net_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Full Net Amount"
+          },
+          "payflow_gross_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Gross Amount"
+          },
+          "payflow_reimbursement_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Reimbursement Amount"
+          },
+          "payflow_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "expense",
+                  "settlement"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Role"
+          },
+          "payflow_savings_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Savings Amount"
+          },
           "transfer_group_id": {
             "anyOf": [
               {
@@ -2776,6 +2894,11 @@
           "description",
           "notes",
           "transfer_group_id",
+          "payflow_role",
+          "payflow_gross_amount",
+          "payflow_full_net_amount",
+          "payflow_savings_amount",
+          "payflow_reimbursement_amount",
           "created_at",
           "updated_at"
         ],
