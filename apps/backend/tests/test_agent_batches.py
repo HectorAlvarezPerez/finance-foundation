@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -621,6 +621,7 @@ def test_should_require_a_statement_when_a_batch_contains_bank_lines(batch_api):
 @pytest.mark.parametrize("resolution", ["create", "ignore"])
 def test_should_recover_a_bank_line_when_its_movement_was_deleted(batch_api, client, resolution):
     payload = make_batch(batch_api)
+    original_batch = payload["id"]
     result = batch_api.post(payload)
     movement = result.json()["summary"]["bank_lines"][0]["transaction_id"]
     assert (
@@ -638,6 +639,14 @@ def test_should_recover_a_bank_line_when_its_movement_was_deleted(batch_api, cli
     )
     assert any("deleted movement" in note for note in result.json()["summary"]["warnings"])
     assert database_counts() == (int(resolution == "create"), 1, 0, 2)
+    assert (
+        batch_api.undo(original_batch, force=True).json()["detail"]["code"] == "dependent_batches"
+    )
+    assert batch_api.undo(payload["id"]).status_code == 200
+    with TestingSessionLocal() as db:
+        line = db.scalars(select(AgentBankLine)).one()
+        assert str(line.batch_id) == original_batch
+        assert line.transaction_id is None and line.ignored_reason is None
 
 
 def test_should_find_an_unlinked_transfer_when_the_second_leg_posts_later(batch_api):
@@ -662,6 +671,14 @@ def test_should_undo_a_budget_when_only_its_display_order_changed(batch_api):
     assert batch_api.post(payload).status_code == 200
     with TestingSessionLocal() as db:
         db.scalars(select(Budget)).one().position = 8
+        batch = db.scalars(select(AgentBatch)).one()
+        changes = deepcopy(batch.changes)
+        change = changes["rows"][0]
+        created_at = datetime.fromisoformat(change["after"]["created_at"])
+        change["after"]["created_at"] = created_at.astimezone(
+            timezone(timedelta(hours=4))
+        ).isoformat()
+        batch.changes = changes
         db.commit()
     assert batch_api.undo(payload["id"]).status_code == 200
 
