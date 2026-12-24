@@ -214,7 +214,7 @@ def _setup_two_month_dataset(client, user_id) -> dict[str, str]:
     return headers
 
 
-def test_insights_summary_month_scoped(client, user_id) -> None:
+def test_should_scope_cash_flow_and_keep_all_months_when_month_is_selected(client, user_id) -> None:
     headers = _setup_two_month_dataset(client, user_id)
 
     unscoped = client.get("/api/v1/insights/summary", headers=headers)
@@ -246,7 +246,10 @@ def test_insights_summary_month_scoped(client, user_id) -> None:
     assert payload["balance"] == unscoped_payload["balance"]
     assert payload["account_balances"] == unscoped_payload["account_balances"]
     assert payload["monthly_comparison"] == unscoped_payload["monthly_comparison"]
-    assert payload["available_recap_months"] == unscoped_payload["available_recap_months"]
+    assert payload["available_months"] == unscoped_payload["available_months"] == [
+        {"month_key": "2025-05", "month_label": "may 25"},
+        {"month_key": "2025-04", "month_label": "abr 25"},
+    ]
 
     # Unscoped cash flow keeps covering everything.
     assert unscoped_payload["income"] == "3500.00"

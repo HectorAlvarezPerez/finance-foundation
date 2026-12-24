@@ -27,32 +27,7 @@ class Settings(BaseSettings):
     entra_metadata_url: str | None = None
     entra_redirect_uri: str = "http://localhost:8000/api/v1/auth/entra/callback"
     entra_google_domain_hint: str | None = "google.com"
-    azure_document_intelligence_endpoint: str | None = None
-    azure_document_intelligence_api_key: str | None = None
-    azure_document_intelligence_model_id: str = "prebuilt-layout"
-    azure_openai_endpoint: str | None = None
-    azure_openai_api_key: str | None = None
-    azure_openai_pdf_parser_deployment: str | None = None
-    azure_openai_transaction_category_deployment: str | None = None
-    azure_openai_monthly_recap_deployment: str | None = None
-    azure_openai_docs_qa_deployment: str | None = None
-    monthly_recap_require_llm: bool = False
-    azure_openai_api_version: str = "2025-03-01-preview"
-    classification_debug: bool = False
     twelvedata_api_key: str | None = None
-    notion_api_token: str | None = None
-    notion_docs_data_source_id: str | None = None
-    notion_api_version: str = "2026-03-11"
-    notion_docs_cache_ttl_seconds: int = 300
-    slack_bot_token: str | None = None
-    slack_signing_secret: str | None = None
-    slack_bot_user_id: str | None = None
-    langfuse_enabled: bool = False
-    langfuse_public_key: str | None = None
-    langfuse_secret_key: str | None = None
-    langfuse_host: str | None = None
-    langfuse_env: str | None = None
-    langfuse_prompt_label: str = "production"
 
     @property
     def frontend_origins(self) -> list[str]:
@@ -93,71 +68,6 @@ class Settings(BaseSettings):
                 self.google_oauth_redirect_uri,
                 self.google_oauth_metadata_url,
             ]
-        )
-
-    @property
-    def azure_document_intelligence_enabled(self) -> bool:
-        return bool(
-            self.azure_document_intelligence_endpoint
-            and self.azure_document_intelligence_api_key
-            and self.azure_document_intelligence_model_id
-        )
-
-    @property
-    def azure_openai_pdf_parser_enabled(self) -> bool:
-        return bool(
-            self.azure_openai_endpoint
-            and self.azure_openai_api_key
-            and self.azure_openai_pdf_parser_deployment
-            and self.azure_openai_api_version
-        )
-
-    @property
-    def azure_openai_transaction_category_enabled(self) -> bool:
-        return bool(
-            self.azure_openai_endpoint
-            and self.azure_openai_api_key
-            and self.azure_openai_transaction_category_deployment
-            and self.azure_openai_api_version
-        )
-
-    @property
-    def azure_openai_monthly_recap_enabled(self) -> bool:
-        return bool(
-            self.azure_openai_endpoint
-            and self.azure_openai_api_key
-            and self.azure_openai_monthly_recap_deployment
-            and self.azure_openai_api_version
-        )
-
-    @property
-    def azure_openai_docs_qa_enabled(self) -> bool:
-        return bool(
-            self.azure_openai_endpoint
-            and self.azure_openai_api_key
-            and self.azure_openai_docs_qa_deployment
-            and self.azure_openai_api_version
-        )
-
-    @property
-    def notion_docs_enabled(self) -> bool:
-        return bool(self.notion_api_token and self.notion_docs_data_source_id)
-
-    @property
-    def slack_docs_bot_enabled(self) -> bool:
-        return bool(self.slack_bot_token and self.slack_signing_secret and self.notion_docs_enabled)
-
-    @property
-    def resolved_langfuse_env(self) -> str:
-        return self.langfuse_env or self.app_env
-
-    @property
-    def langfuse_enabled_configured(self) -> bool:
-        return bool(
-            self.langfuse_enabled
-            and self.langfuse_public_key
-            and self.langfuse_secret_key
-            and self.langfuse_host
         )
 
     model_config = SettingsConfigDict(

@@ -20,21 +20,12 @@ import { AmountValue } from "@/components/amount-value";
 import { CashFlowChart } from "@/components/insights/cash-flow-chart";
 import { CategoryTreemap } from "@/components/insights/category-treemap";
 import { CumulativePacingChart } from "@/components/insights/cumulative-pacing-chart";
-import { MonthlyRecapLauncher } from "@/components/insights/monthly-recap-launcher";
-import { MonthlyRecapOverlay } from "@/components/insights/monthly-recap-overlay";
 import { ListSkeleton } from "@/components/ui/skeleton";
 import { useSettings } from "@/components/settings-provider";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useToast } from "@/components/ui/toast";
 import { apiRequest } from "@/lib/api";
 import { formatCurrency, formatMonthLabel } from "@/lib/format";
-import type {
-  InsightsMonthlyRecap,
-  InsightsMonthlyRecapRegenerateRequest,
-  InsightsRecapMonth,
-  InsightsSummaryWithRecapMonths,
-  Subscriptions,
-} from "@/lib/types";
+import type { InsightsSummary, Subscriptions } from "@/lib/types";
 
 const chartPalette = {
   success: "#34C759",
@@ -47,17 +38,11 @@ const TOTAL_PERIOD_KEY = "total";
 const MONTH_KEY_PATTERN = /^\d{4}-\d{2}$/;
 
 export default function InsightsPage() {
-  const { toast } = useToast();
-  const [summary, setSummary] = useState<InsightsSummaryWithRecapMonths | null>(null);
+  const [summary, setSummary] = useState<InsightsSummary | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
   const [selectedAnalysisMonthKey, setSelectedAnalysisMonthKey] = useState("");
-  const [recap, setRecap] = useState<InsightsMonthlyRecap | null>(null);
-  const [recapError, setRecapError] = useState<string | null>(null);
-  const [isRecapLoading, setIsRecapLoading] = useState(false);
-  const [isRegenerating, setIsRegenerating] = useState(false);
-  const [isRecapOpen, setIsRecapOpen] = useState(false);
 
   useEffect(() => {
     // Stale-response guard: fast prev/next clicks must not paint an older
@@ -72,7 +57,7 @@ export default function InsightsPage() {
       setIsUpdating(true);
 
       try {
-        const nextSummary = await apiRequest<InsightsSummaryWithRecapMonths>(path);
+        const nextSummary = await apiRequest<InsightsSummary>(path);
         if (isStale) {
           return;
         }
@@ -117,17 +102,14 @@ export default function InsightsPage() {
     return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
   }, []);
 
-  const recapMonths = useMemo(() => normalizeRecapMonths(summary), [summary]);
-  // Navigable months come from available_recap_months when the API provides
-  // them, falling back to monthly_comparison (normalizeRecapMonths handles both).
-  const analysisMonths = useMemo(
-    () =>
-      recapMonths.map((month) => ({
-        monthKey: month.monthKey,
-        label: month.label,
-      })),
-    [recapMonths],
-  );
+  const analysisMonths = useMemo(() => {
+    const months = summary?.available_months?.length
+      ? summary.available_months
+      : summary?.monthly_comparison ?? [];
+    return months
+      .map((month) => ({ monthKey: month.month_key, label: month.month_label }))
+      .sort((left, right) => left.monthKey.localeCompare(right.monthKey));
+  }, [summary]);
 
   useEffect(() => {
     if (!analysisMonths.length) {
@@ -166,9 +148,6 @@ export default function InsightsPage() {
   const periodLabel = isTotalMode
     ? "Total"
     : selectedAnalysisMonth?.label ?? formatMonthLabel(new Date().getFullYear(), new Date().getMonth() + 1);
-
-  const recapTargetMonth = recapMonths.find((month) => month.monthKey === selectedAnalysisMonthKey) ?? null;
-  const recapTargetMonthKey = recapTargetMonth?.monthKey ?? "";
 
   // Past months get explicit legend labels on the pacing chart; the real
   // current month keeps the component defaults ("Mes actual"/"Mes anterior").
@@ -227,54 +206,6 @@ export default function InsightsPage() {
       savingsRate: Number(summary?.savings_rate ?? 0),
     };
   }, [summary]);
-
-  async function loadMonthlyRecap(forceRegenerate: boolean) {
-    if (!recapTargetMonthKey) {
-      const message = "Este mes no tiene recap disponible todavía.";
-      setRecapError(message);
-      toast(message, "error");
-      return;
-    }
-
-    setRecapError(null);
-
-    if (forceRegenerate) {
-      setIsRegenerating(true);
-    } else {
-      setIsRecapLoading(true);
-    }
-
-    try {
-      const nextRecap = forceRegenerate
-        ? await apiRequest<InsightsMonthlyRecap>("/insights/monthly-recap/regenerate", {
-            method: "POST",
-            body: JSON.stringify({ month_key: recapTargetMonthKey } satisfies InsightsMonthlyRecapRegenerateRequest),
-          })
-        : await apiRequest<InsightsMonthlyRecap>(
-            `/insights/monthly-recap?month_key=${encodeURIComponent(recapTargetMonthKey)}`,
-          );
-
-      setRecap(nextRecap);
-      setIsRecapOpen(true);
-
-      if (forceRegenerate) {
-        toast(`Recap regenerated for ${nextRecap.month_label}`, "success");
-      } else if (nextRecap.is_stale) {
-        toast("Opened cached recap. Regenerate to refresh it.", "info");
-      }
-    } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : "No se pudo generar el recap";
-      setRecapError(message);
-      toast(message, "error");
-    } finally {
-      if (forceRegenerate) {
-        setIsRegenerating(false);
-      } else {
-        setIsRecapLoading(false);
-      }
-    }
-  }
 
   const { settings } = useSettings();
 
@@ -597,91 +528,10 @@ export default function InsightsPage() {
               </Card>
             ) : null}
           </div>
-
-          <div className="animate-slideUp stagger-6">
-            <MonthlyRecapLauncher
-              hasSelectedMonth={Boolean(recapTargetMonthKey)}
-              onPlay={() => void loadMonthlyRecap(false)}
-              onRegenerate={() => void loadMonthlyRecap(true)}
-              isLoading={isRecapLoading || isRegenerating}
-              recap={recap}
-              error={recapError}
-            />
-          </div>
         </div>
       )}
-
-      {isRecapOpen && recap ? (
-        <MonthlyRecapOverlay
-          key={recap.source_fingerprint ?? recap.generated_at ?? recap.month_key}
-          open={isRecapOpen}
-          recap={recap}
-          onClose={() => setIsRecapOpen(false)}
-        />
-      ) : null}
     </div>
   );
-}
-
-function normalizeRecapMonths(summary: InsightsSummaryWithRecapMonths | null): InsightsRecapMonth[] {
-  const explicitMonths = summary?.available_recap_months;
-  const rawMonths =
-    explicitMonths && explicitMonths.length > 0 ? explicitMonths : summary?.monthly_comparison ?? [];
-  const monthMap = new Map<string, InsightsRecapMonth>();
-
-  for (const month of rawMonths) {
-    const normalized = normalizeRecapMonth(month);
-
-    if (normalized) {
-      monthMap.set(normalized.monthKey, normalized);
-    }
-  }
-
-  return Array.from(monthMap.values()).sort((left, right) => left.monthKey.localeCompare(right.monthKey));
-}
-
-function normalizeRecapMonth(
-  month: InsightsRecapMonth | { month_key: string; month_label?: string } | string,
-): InsightsRecapMonth | null {
-  if (typeof month === "string") {
-    const label = formatMonthKeyLabel(month);
-    return {
-      monthKey: month,
-      label,
-      month_key: month,
-      month_label: label,
-    };
-  }
-
-  if ("monthKey" in month && typeof month.monthKey === "string") {
-    const label =
-      "label" in month && typeof month.label === "string"
-        ? month.label
-        : formatMonthKeyLabel(month.monthKey);
-
-    return {
-      monthKey: month.monthKey,
-      label,
-      month_key: month.monthKey,
-      month_label: label,
-    };
-  }
-
-  if ("month_key" in month && typeof month.month_key === "string") {
-    const label =
-      "month_label" in month && typeof month.month_label === "string"
-        ? month.month_label
-        : formatMonthKeyLabel(month.month_key);
-
-    return {
-      monthKey: month.month_key,
-      label,
-      month_key: month.month_key,
-      month_label: label,
-    };
-  }
-
-  return null;
 }
 
 function formatMonthKeyLabel(monthKey: string) {

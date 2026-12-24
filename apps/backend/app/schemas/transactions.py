@@ -4,6 +4,7 @@ import uuid
 from datetime import date as date_value
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,13 +79,15 @@ class TransactionImportColumnMapping(BaseModel):
     notes: str | None = None
 
 
+TransactionImportSource = Literal["csv", "excel"]
+
+
 class TransactionImportAnalysisResponse(BaseModel):
-    source_type: str
+    source_type: TransactionImportSource
     columns: list[str]
     sample_rows: list[dict[str, str]]
     suggested_mapping: TransactionImportColumnMapping
     total_rows: int
-    message: str | None = None
 
 
 class TransactionImportDraft(BaseModel):
@@ -95,8 +98,6 @@ class TransactionImportDraft(BaseModel):
     category_suggestion_label: str | None = None
     category_suggestion_source: str | None = None
     category_suggestion_confidence: float | None = Field(default=None, ge=0, le=1)
-    category_suggestion_reason: str | None = None
-    category_suggestion_model: str | None = None
     category_is_suggested: bool = False
     date: date_value | None = None
     amount: Decimal | None = Field(default=None, decimal_places=2, max_digits=12)
@@ -107,7 +108,7 @@ class TransactionImportDraft(BaseModel):
 
 
 class TransactionImportPreviewResponse(BaseModel):
-    source_type: str
+    source_type: TransactionImportSource
     account_id: uuid.UUID
     account_currency: str
     imported_count: int
@@ -125,31 +126,3 @@ class TransactionImportCommitRequest(BaseModel):
 class TransactionImportCommitResponse(BaseModel):
     imported_count: int
     skipped_duplicates: int = 0
-
-
-class PdfParsedTransaction(BaseModel):
-    date: str = Field(min_length=1)
-    description: str = Field(min_length=1, max_length=512)
-    amount: str = Field(min_length=1)
-
-
-class PdfParsedTransactionsResponse(BaseModel):
-    transactions: list[PdfParsedTransaction] = Field(default_factory=list)
-
-
-class TransactionCategoryAssistantDraft(BaseModel):
-    source_row_number: int
-    description: str = Field(min_length=1, max_length=512)
-    notes: str | None = None
-    amount: Decimal = Field(decimal_places=2, max_digits=12)
-    currency: str = Field(min_length=3, max_length=3)
-
-
-class TransactionCategoryAssistantSuggestion(BaseModel):
-    source_row_number: int
-    category_id: uuid.UUID | None = None
-    confidence: float | None = Field(default=None, ge=0, le=1)
-
-
-class TransactionCategoryAssistantResponse(BaseModel):
-    suggestions: list[TransactionCategoryAssistantSuggestion] = Field(default_factory=list)

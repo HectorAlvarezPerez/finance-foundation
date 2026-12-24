@@ -64,12 +64,11 @@ type TransactionImportMapping = {
 };
 
 type TransactionImportAnalysis = {
-  source_type: "csv" | "excel" | "pdf";
+  source_type: "csv" | "excel";
   columns: string[];
   sample_rows: Array<Record<string, string>>;
   suggested_mapping: TransactionImportMapping;
   total_rows: number;
-  message?: string | null;
 };
 
 type TransactionImportPreviewRow = {
@@ -90,7 +89,7 @@ type TransactionImportPreviewRow = {
 };
 
 type TransactionImportPreview = {
-  sourceType: "csv" | "excel" | "pdf";
+  sourceType: "csv" | "excel";
   accountId: string;
   accountCurrency: string;
   importedCount: number;
@@ -111,6 +110,7 @@ type PersistedImportDialogState = {
   fileMeta: TransactionImportFileMeta | null;
 };
 
+const IMPORT_FILE_EXTENSIONS = [".csv", ".xlsx", ".xlsm", ".xltx", ".xltm"];
 const IMPORT_PREVIEW_STORAGE_KEY = "transactions-import-preview-v1";
 const IMPORT_DIALOG_STORAGE_KEY = "transactions-import-dialog-v1";
 
@@ -174,12 +174,6 @@ function TransactionsContent() {
 
   const { settings } = useSettings();
 
-  useEffect(() => {
-    if (settings) {
-      setImportAutoCategorize(!!settings.auto_categorization_enabled);
-    }
-  }, [settings]);
-
   const [form, setForm] = useState(() => defaultTransactionForm(settings?.default_currency || "EUR"));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editorMode, setEditorMode] = useState<TransactionEditorMode>("create");
@@ -215,7 +209,6 @@ function TransactionsContent() {
   const [importStep, setImportStep] = useState<1 | 2>(1);
   const [isDragging, setIsDragging] = useState(false);
   const [isReplaceImportDialogOpen, setIsReplaceImportDialogOpen] = useState(false);
-  const [importAutoCategorize, setImportAutoCategorize] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const accountMap = new Map(accounts.map((account) => [account.id, account]));
@@ -277,11 +270,15 @@ function TransactionsContent() {
     if (storedPreview) {
       try {
         const parsedPreview = JSON.parse(storedPreview) as TransactionImportPreview;
-        setImportPreview({
-          ...parsedPreview,
-          rows: parsedPreview.rows.map((row) => normalizeImportPreviewRow(row)),
-        });
-        toast("Se ha recuperado una revisión de importación pendiente", "info");
+        if (parsedPreview.sourceType === "csv" || parsedPreview.sourceType === "excel") {
+          setImportPreview({
+            ...parsedPreview,
+            rows: parsedPreview.rows.map((row) => normalizeImportPreviewRow(row)),
+          });
+          toast("Se ha recuperado una revisión de importación pendiente", "info");
+        } else {
+          window.sessionStorage.removeItem(IMPORT_PREVIEW_STORAGE_KEY);
+        }
       } catch {
         window.sessionStorage.removeItem(IMPORT_PREVIEW_STORAGE_KEY);
       }
@@ -294,6 +291,12 @@ function TransactionsContent() {
 
     try {
       const dialogState = JSON.parse(storedDialog) as PersistedImportDialogState;
+      const sourceType = dialogState.analysis?.source_type;
+      if (sourceType !== undefined && sourceType !== "csv" && sourceType !== "excel") {
+        window.sessionStorage.removeItem(IMPORT_DIALOG_STORAGE_KEY);
+        return;
+      }
+
       setIsImportDialogOpen(dialogState.isOpen);
       setImportAccountId(dialogState.accountId);
       setImportAnalysis(dialogState.analysis);
@@ -497,16 +500,6 @@ function TransactionsContent() {
     setIsDragging(false);
   }
 
-  function handleFileDrop(droppedFile: File) {
-    const validExtensions = [".csv", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pdf"];
-    const extension = droppedFile.name.slice(droppedFile.name.lastIndexOf(".")).toLowerCase();
-    if (!validExtensions.includes(extension)) {
-      toast("Formato no soportado. Usa CSV, Excel o PDF.", "error");
-      return;
-    }
-    void handleImportFileChange(droppedFile);
-  }
-
   function removeImportFile() {
     setImportFile(null);
     setImportFileMeta(null);
@@ -525,6 +518,11 @@ function TransactionsContent() {
   }
 
   async function handleImportFileChange(file: File | null) {
+    if (file && !IMPORT_FILE_EXTENSIONS.some((extension) => file.name.toLowerCase().endsWith(extension))) {
+      toast("Formato no soportado. Usa CSV o Excel.", "error");
+      return;
+    }
+
     setImportFile(file);
     setImportFileMeta(file ? { name: file.name, size: file.size } : null);
     setImportAnalysis(null);
@@ -550,9 +548,6 @@ function TransactionsContent() {
         category: analysis.suggested_mapping.category || "",
         notes: analysis.suggested_mapping.notes || "",
       });
-      if (analysis.message) {
-        toast(analysis.message, "success");
-      }
     } catch (requestError) {
       toast(
         requestError instanceof Error ? requestError.message : "No se pudo analizar el archivo",
@@ -582,10 +577,9 @@ function TransactionsContent() {
       formData.append("file", importFile);
       formData.append("account_id", importAccountId);
       formData.append("mapping", JSON.stringify(importMapping));
-      formData.append("auto_categorize", String(importAutoCategorize));
 
       const response = await apiRequest<{
-        source_type: "csv" | "excel" | "pdf";
+        source_type: "csv" | "excel";
         account_id: string;
         account_currency: string;
         imported_count: number;
@@ -1227,28 +1221,15 @@ function TransactionsContent() {
                   </select>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    id="import-auto-categorize"
-                    checked={importAutoCategorize}
-                    onChange={(e) => setImportAutoCategorize(e.target.checked)}
-                    className="h-4 w-4 rounded border-[var(--app-border)] bg-[var(--app-panel)] text-[var(--app-accent)] focus:ring-[var(--app-accent)] outline-none"
-                  />
-                  <label htmlFor="import-auto-categorize" className="text-sm font-medium text-[var(--app-foreground)]">
-                    Categorizar automáticamente las transacciones con IA
-                  </label>
-                </div>
-
                 {/* Hidden file input */}
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".csv,.xlsx,.xlsm,.xltx,.xltm,.pdf"
+                  accept={IMPORT_FILE_EXTENSIONS.join(",")}
                   className="hidden"
                   onChange={(event) => {
                     const file = event.target.files?.[0];
-                    if (file) handleFileDrop(file);
+                    if (file) void handleImportFileChange(file);
                   }}
                 />
 
@@ -1281,7 +1262,7 @@ function TransactionsContent() {
                         e.stopPropagation();
                         setIsDragging(false);
                         const file = e.dataTransfer.files[0];
-                        if (file) handleFileDrop(file);
+                        if (file) void handleImportFileChange(file);
                       }}
                       onClick={() => fileInputRef.current?.click()}
                       className={`group flex cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-all duration-300 ${
@@ -1315,9 +1296,6 @@ function TransactionsContent() {
                         </span>
                         <span className="rounded-lg bg-[var(--app-panel)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
                           Excel
-                        </span>
-                        <span className="rounded-lg bg-[var(--app-panel)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
-                          PDF
                         </span>
                       </div>
                     </div>
@@ -1417,9 +1395,7 @@ function TransactionsContent() {
                     <div>
                       <p className="text-sm font-semibold text-[var(--app-foreground)]">Mapeo de columnas</p>
                       <p className="mt-0.5 text-xs text-[var(--app-muted)]">
-                        {importAnalysis.source_type === "pdf"
-                          ? "Leemos el PDF con OCR y proponemos los campos base. Podrás corregir cualquier fila en el paso de revisión."
-                          : "Asigna cada campo a la columna correspondiente del archivo."}
+                        Asigna cada campo a la columna correspondiente del archivo.
                       </p>
                     </div>
                     {importAnalysis.columns.length ? (
@@ -1428,7 +1404,6 @@ function TransactionsContent() {
                           label="Fecha"
                           value={importMapping.date}
                           options={importAnalysis.columns}
-                          disabled={importAnalysis.source_type === "pdf"}
                           onChange={(value) =>
                             setImportMapping((current) => ({ ...current, date: value }))
                           }
@@ -1437,7 +1412,6 @@ function TransactionsContent() {
                           label="Importe"
                           value={importMapping.amount}
                           options={importAnalysis.columns}
-                          disabled={importAnalysis.source_type === "pdf"}
                           onChange={(value) =>
                             setImportMapping((current) => ({ ...current, amount: value }))
                           }
@@ -1446,7 +1420,6 @@ function TransactionsContent() {
                           label="Descripción"
                           value={importMapping.description}
                           options={importAnalysis.columns}
-                          disabled={importAnalysis.source_type === "pdf"}
                           onChange={(value) =>
                             setImportMapping((current) => ({ ...current, description: value }))
                           }
@@ -1455,7 +1428,6 @@ function TransactionsContent() {
                           label="Categoría"
                           value={importMapping.category}
                           options={importAnalysis.columns}
-                          disabled={importAnalysis.source_type === "pdf"}
                           onChange={(value) =>
                             setImportMapping((current) => ({ ...current, category: value }))
                           }
@@ -1464,7 +1436,6 @@ function TransactionsContent() {
                           label="Notas"
                           value={importMapping.notes}
                           options={importAnalysis.columns}
-                          disabled={importAnalysis.source_type === "pdf"}
                           onChange={(value) =>
                             setImportMapping((current) => ({ ...current, notes: value }))
                           }
@@ -2006,13 +1977,11 @@ function ImportMappingSelect({
   label,
   value,
   options,
-  disabled = false,
   onChange,
 }: {
   label: string;
   value: string;
   options: string[];
-  disabled?: boolean;
   onChange: (value: string) => void;
 }) {
   return (
@@ -2020,9 +1989,8 @@ function ImportMappingSelect({
       <span className="text-sm font-medium text-[var(--app-foreground)]">{label}</span>
       <select
         value={value}
-        disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-4 py-2.5 text-sm outline-none transition-all focus:border-[var(--app-accent)] disabled:cursor-not-allowed disabled:opacity-70"
+        className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-4 py-2.5 text-sm outline-none transition-all focus:border-[var(--app-accent)]"
       >
         <option value="">No mapear</option>
         {options.map((option) => (
@@ -2125,7 +2093,7 @@ function ImportReviewCard({
 function ImportCategoryHint({ row }: { row: TransactionImportPreviewRow }) {
   const sourceLabel = formatCategorySuggestionSource(row.categorySuggestionSource);
 
-  if (row.categoryIsSuggested && row.categorySuggestionLabel) {
+  if (sourceLabel && row.categoryIsSuggested && row.categorySuggestionLabel) {
     return (
       <p className="text-xs text-[var(--app-muted)]">
         Categoría sugerida por {sourceLabel}: {row.categorySuggestionLabel}. Puedes cambiarla o
@@ -2270,10 +2238,8 @@ function formatCategorySuggestionSource(source: string) {
       return "historial";
     case "pattern":
       return "patrones repetidos";
-    case "assisted":
-      return "IA";
     default:
-      return "el sistema";
+      return null;
   }
 }
 

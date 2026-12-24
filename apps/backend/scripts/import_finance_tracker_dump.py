@@ -181,7 +181,6 @@ def build_settings_row(
         default_currency=source_default_currency or default_currency or "EUR",
         locale=source_locale or "es",
         theme=source_theme or "system",
-        auto_categorization_enabled=True,
         created_at=created_at,
         updated_at=updated_at,
     )

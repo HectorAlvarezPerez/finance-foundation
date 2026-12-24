@@ -1,1 +1,0 @@
-"""Packaged prompt catalog assets."""

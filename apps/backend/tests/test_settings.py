@@ -1,4 +1,4 @@
-def test_upsert_and_get_settings(client, user_id) -> None:
+def test_should_return_saved_settings_when_settings_are_upserted(client, user_id) -> None:
     put_response = client.put(
         "/api/v1/settings",
         headers={"X-User-Id": str(user_id)},
@@ -6,7 +6,6 @@ def test_upsert_and_get_settings(client, user_id) -> None:
             "default_currency": "EUR",
             "locale": "es-ES",
             "theme": "system",
-            "auto_categorization_enabled": False,
         },
     )
 
@@ -15,7 +14,6 @@ def test_upsert_and_get_settings(client, user_id) -> None:
     assert created["default_currency"] == "EUR"
     assert created["locale"] == "es-ES"
     assert created["theme"] == "system"
-    assert created["auto_categorization_enabled"] is False
 
     get_response = client.get(
         "/api/v1/settings",
@@ -26,7 +24,6 @@ def test_upsert_and_get_settings(client, user_id) -> None:
     fetched = get_response.json()
     assert fetched["default_currency"] == "EUR"
     assert fetched["locale"] == "es-ES"
-    assert fetched["auto_categorization_enabled"] is False
 
 
 def test_get_settings_returns_not_found_before_creation(client, user_id) -> None:

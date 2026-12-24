@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 
 class MonthlyInsightRecap(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Legacy table retained in metadata for existing databases and Alembic."""
+
     __tablename__ = "monthly_insight_recaps"
     __table_args__ = (
         UniqueConstraint("user_id", "month_key", name="uq_monthly_insight_recaps_user_month"),

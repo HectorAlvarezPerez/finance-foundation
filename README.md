@@ -6,12 +6,11 @@ Es un proyecto personal publicado como referencia: no hay instancia pública ni 
 
 ## Funcionalidades
 
-- Cuentas, categorías, transacciones (con importación CSV/PDF asistida por IA) y transferencias enlazadas entre cuentas.
+- Cuentas, categorías, transacciones (entrada manual e importación CSV y Excel) y transferencias enlazadas entre cuentas.
 - Presupuestos mensuales y anuales con reordenado, filtros y desglose por transacciones.
-- Análisis por mes o total: ingresos vs gastos, tasa de ahorro, patrimonio neto en el tiempo, detección de suscripciones y resumen mensual generado con IA.
+- Análisis por mes o total: ingresos vs gastos, tasa de ahorro, patrimonio neto en el tiempo y detección de suscripciones.
 - Cartera de inversión con aportaciones, precios manuales o automáticos (CoinGecko, Twelve Data) y conversión multi-divisa.
-- Reglas de categorización automática.
-- Integración opcional con Slack y Notion para preguntas sobre documentación.
+- Categorización automática mediante reglas, historial y patrones de comercio.
 
 ## Estructura
 
@@ -233,7 +232,6 @@ No hay instancia alojada ni scripts de despliegue: cada uno monta la suya.
 - `apps/backend/Dockerfile` y `apps/frontend/Dockerfile` construyen las imágenes de producción.
 - El backend necesita una base de datos PostgreSQL (`DATABASE_URL`) y un `SESSION_SECRET_KEY` aleatorio. Las migraciones se aplican con `uv run alembic upgrade head` (el backend no migra al arrancar).
 - El frontend recibe la URL del backend en el build con `NEXT_PUBLIC_API_BASE_URL`.
-- Las funciones de IA (categorización, resumen mensual, importación de PDF, OCR) y la integración con Slack/Notion son opcionales y se configuran con las variables de `apps/backend/.env.example`.
 
 ## License
 

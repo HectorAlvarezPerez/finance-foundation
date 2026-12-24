@@ -17,7 +17,7 @@ from app.schemas.insights import (
     InsightsCategoryTotalRead,
     InsightsDailyPacingRead,
     InsightsMonthlyBucketRead,
-    InsightsMonthlyRecapMonthRead,
+    InsightsMonthRead,
     InsightsSummaryRead,
     InsightsTopCategoryRead,
     NetWorthPointRead,
@@ -86,7 +86,7 @@ class InsightsService:
         When ``month_key`` (``YYYY-MM``) is provided, the cash-flow fields
         (income, expenses, transaction_count, top/expense categories, daily
         pacing, savings_rate) are scoped to that month. Balance, account
-        balances, monthly comparison and available recap months stay global.
+        balances, monthly comparison and available months stay global.
         """
         snapshot = self.get_snapshot(user_id=user_id)
         accounts = snapshot.accounts
@@ -273,7 +273,7 @@ class InsightsService:
             top_categories=top_categories,
             monthly_comparison=monthly_comparison,
             account_balances=account_balances,
-            available_recap_months=self.build_available_recap_months(transactions),
+            available_months=self._build_available_months(transactions),
             expense_categories=expense_categories,
             daily_pacing=daily_pacing,
             savings_rate=round(savings_rate, 2),
@@ -400,13 +400,13 @@ class InsightsService:
 
         return items, total
 
-    def build_available_recap_months(
+    def _build_available_months(
         self,
         transactions: list[Transaction],
-    ) -> list[InsightsMonthlyRecapMonthRead]:
+    ) -> list[InsightsMonthRead]:
         month_keys = {transaction.date.strftime("%Y-%m") for transaction in transactions}
         return [
-            InsightsMonthlyRecapMonthRead(
+            InsightsMonthRead(
                 month_key=month_key,
                 month_label=self.format_month_label_parts(int(month_key[:4]), int(month_key[5:7])),
             )

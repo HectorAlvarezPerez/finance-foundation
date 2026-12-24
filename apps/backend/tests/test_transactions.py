@@ -1,57 +1,7 @@
 from io import BytesIO
 
+import pytest
 from openpyxl import Workbook
-
-from app.services import transaction_import_service as transaction_import_module
-from app.services.azure_document_intelligence_ocr_service import (
-    OcrExtractionResult,
-    OcrTable,
-    OcrTableCell,
-)
-
-
-def build_text_pdf(lines: list[str]) -> bytes:
-    content_lines = ["BT", "/F1 12 Tf", "72 720 Td"]
-    for index, line in enumerate(lines):
-        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        if index > 0:
-            content_lines.append("T*")
-        content_lines.append(f"({escaped}) Tj")
-    content_lines.append("ET")
-    stream = "\n".join(content_lines).encode("utf-8")
-
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
-        ),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
-    ]
-
-    pdf = bytearray(b"%PDF-1.4\n")
-    offsets: list[int] = []
-    for index, obj in enumerate(objects, start=1):
-        offsets.append(len(pdf))
-        pdf.extend(f"{index} 0 obj\n".encode("ascii"))
-        pdf.extend(obj)
-        pdf.extend(b"\nendobj\n")
-
-    xref_offset = len(pdf)
-    pdf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
-    pdf.extend(b"0000000000 65535 f \n")
-    for offset in offsets:
-        pdf.extend(f"{offset:010d} 00000 n \n".encode("ascii"))
-
-    pdf.extend(
-        (
-            f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-            f"startxref\n{xref_offset}\n%%EOF\n"
-        ).encode("ascii")
-    )
-    return bytes(pdf)
 
 
 def test_create_and_list_transactions(client, user_id) -> None:
@@ -589,68 +539,15 @@ def test_analyze_rejects_corrupted_excel_workbook(client, user_id) -> None:
     )
 
 
-def test_pdf_import_returns_empty_review_for_non_financial_document(
-    client,
-    user_id,
-    monkeypatch,
-) -> None:
-    class FakeAzureDocumentIntelligenceOcrService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        def extract_text(self, *, content: bytes) -> OcrExtractionResult:
-            return OcrExtractionResult(
-                text="Curriculum Vitae\nJane Doe\nExperience",
-                page_count=1,
-                tables_markdown="",
-                structured_text="# Page 1\nCurriculum Vitae\nJane Doe\nExperience",
-                tables=[],
-            )
-
-    class FakeAzureOpenAIPdfParserService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return True
-
-        def parse_transactions(
-            self,
-            *,
-            structured_text: str,
-            tables_markdown: str,
-        ) -> list[dict[str, str]]:
-            return []
-
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureDocumentIntelligenceOcrService",
-        FakeAzureDocumentIntelligenceOcrService,
-    )
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAIPdfParserService",
-        FakeAzureOpenAIPdfParserService,
-    )
-
-    analyze_response = client.post(
+def test_should_reject_upload_when_format_is_unsupported(client, user_id) -> None:
+    response = client.post(
         "/api/v1/transactions/import/analyze",
-        files={
-            "file": (
-                "random.pdf",
-                build_text_pdf(["Mocked OCR payload"]),
-                "application/pdf",
-            )
-        },
         headers={"X-User-Id": str(user_id)},
+        files={"file": ("statement.pdf", b"%PDF-1.4", "application/pdf")},
     )
 
-    assert analyze_response.status_code == 200
-    analyze_payload = analyze_response.json()
-    assert analyze_payload["source_type"] == "pdf"
-    assert analyze_payload["total_rows"] == 0
-    assert "no hemos podido convertirlo en movimientos" in analyze_payload["message"]
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Supported import formats are CSV and Excel"
 
 
 def test_preview_marks_ambiguous_generic_date_for_manual_review(client, user_id) -> None:
@@ -766,7 +663,13 @@ def test_commit_import_skips_duplicates_within_batch_and_existing_transactions(
     assert list_response.json()["total"] == 2
 
 
-def test_preview_suggests_category_for_known_merchant(client, user_id) -> None:
+@pytest.mark.parametrize(
+    ("description", "source"),
+    [("Mercadona", "history"), ("Mercadona Valencia", "pattern")],
+)
+def test_should_suggest_category_when_a_merchant_matches_history(
+    client, user_id, description, source,
+) -> None:
     account_response = client.post(
         "/api/v1/accounts",
         headers={"X-User-Id": str(user_id)},
@@ -807,7 +710,7 @@ def test_preview_suggests_category_for_known_merchant(client, user_id) -> None:
     )
     assert transaction_response.status_code == 201
 
-    csv_content = "Fecha,Importe,Merchant\n11/03/2026,-12.40,Mercadona Valencia\n"
+    csv_content = f"Fecha,Importe,Merchant\n11/03/2026,-12.40,{description}\n"
 
     preview_response = client.post(
         "/api/v1/transactions/import/preview",
@@ -824,7 +727,7 @@ def test_preview_suggests_category_for_known_merchant(client, user_id) -> None:
     row = preview_payload["rows"][0]
     assert row["category_id"] == groceries_id
     assert row["category_suggestion_label"] == "Groceries"
-    assert row["category_suggestion_source"] == "pattern"
+    assert row["category_suggestion_source"] == source
     assert row["category_is_suggested"] is True
     assert row["validation_errors"] == []
 
@@ -954,7 +857,7 @@ def test_preview_leaves_category_empty_when_no_signal_exists(client, user_id) ->
     assert row["category_is_suggested"] is False
 
 
-def test_preview_preserves_explicit_imported_category_over_classifier(client, user_id) -> None:
+def test_should_keep_imported_category_when_history_suggests_another(client, user_id) -> None:
     account_response = client.post(
         "/api/v1/accounts",
         headers={"X-User-Id": str(user_id)},
@@ -1003,7 +906,7 @@ def test_preview_preserves_explicit_imported_category_over_classifier(client, us
             "amount": "-45.20",
             "currency": "EUR",
             "description": "Mercadona",
-            "notes": "Clasificador debería sugerir viaje si pudiera",
+            "notes": "Viaje previo",
         },
     )
     assert transaction_response.status_code == 201
@@ -1029,447 +932,6 @@ def test_preview_preserves_explicit_imported_category_over_classifier(client, us
     assert row["category_label"] == "Groceries"
     assert row["category_suggestion_source"] is None
     assert row["category_is_suggested"] is False
-
-
-def test_preview_uses_assisted_category_classification_when_enabled(
-    client,
-    user_id,
-    monkeypatch,
-) -> None:
-    class FakeAzureOpenAITransactionCategoryService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return True
-
-        @property
-        def model_name(self) -> str:
-            return "gpt-4o-mini"
-
-        def classify_rows(self, *, rows, categories):
-            groceries = next(category for category in categories if category.name == "Groceries")
-            return [
-                transaction_import_module.CategorySuggestion(
-                    source_row_number=rows[0].source_row_number,
-                    category_id=groceries.id,
-                    label=groceries.name,
-                    source="assisted",
-                    confidence=0.55,
-                    reason="Assistant suggested category with confidence 0.55",
-                    model="gpt-4o-mini",
-                )
-            ]
-
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAITransactionCategoryService",
-        FakeAzureOpenAITransactionCategoryService,
-    )
-
-    account_response = client.post(
-        "/api/v1/accounts",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "Assisted Account",
-            "type": "checking",
-            "currency": "EUR",
-        },
-    )
-    assert account_response.status_code == 201
-    account_id = account_response.json()["id"]
-
-    groceries_response = client.post(
-        "/api/v1/categories",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "Groceries",
-            "type": "expense",
-            "color": "#22c55e",
-            "icon": "shopping-cart",
-        },
-    )
-    assert groceries_response.status_code == 201
-    groceries_id = groceries_response.json()["id"]
-
-    csv_content = "Fecha,Importe,Merchant\n15/03/2026,-9.90,Unknown Corner Shop\n"
-
-    preview_response = client.post(
-        "/api/v1/transactions/import/preview",
-        headers={"X-User-Id": str(user_id)},
-        files={"file": ("transactions.csv", csv_content, "text/csv")},
-        data={
-            "account_id": account_id,
-            "mapping": '{"date":"Fecha","amount":"Importe","description":"Merchant"}',
-        },
-    )
-
-    assert preview_response.status_code == 200
-    preview_payload = preview_response.json()
-    row = preview_payload["rows"][0]
-    assert row["category_id"] == groceries_id
-    assert row["category_suggestion_source"] == "assisted"
-    assert row["category_suggestion_confidence"] == 0.55
-    assert row["category_is_suggested"] is True
-
-
-def test_preview_skips_assisted_category_classification_when_user_disables_it(
-    client,
-    user_id,
-    monkeypatch,
-) -> None:
-    class FakeAzureOpenAITransactionCategoryService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return True
-
-        def classify_rows(self, *, rows, categories):
-            raise AssertionError("Assisted classification should be disabled by user settings")
-
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAITransactionCategoryService",
-        FakeAzureOpenAITransactionCategoryService,
-    )
-
-    account_response = client.post(
-        "/api/v1/accounts",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "Refund Detection Account",
-            "type": "checking",
-            "currency": "EUR",
-        },
-    )
-    assert account_response.status_code == 201
-    account_id = account_response.json()["id"]
-
-    settings_response = client.put(
-        "/api/v1/settings",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "default_currency": "EUR",
-            "locale": "es-ES",
-            "theme": "system",
-            "auto_categorization_enabled": False,
-        },
-    )
-    assert settings_response.status_code == 200
-
-    csv_content = "Fecha,Importe,Merchant\n15/03/2026,-9.90,Unknown Corner Shop\n"
-
-    preview_response = client.post(
-        "/api/v1/transactions/import/preview",
-        headers={"X-User-Id": str(user_id)},
-        files={"file": ("transactions.csv", csv_content, "text/csv")},
-        data={
-            "account_id": account_id,
-            "mapping": '{"date":"Fecha","amount":"Importe","description":"Merchant"}',
-        },
-    )
-
-    assert preview_response.status_code == 200
-    row = preview_response.json()["rows"][0]
-    assert row["category_id"] is None
-    assert row["category_is_suggested"] is False
-    assert row["category_suggestion_source"] is None
-
-
-def test_preview_includes_debug_reason_and_model_when_classification_debug_is_enabled(
-    client,
-    user_id,
-    monkeypatch,
-) -> None:
-    class FakeAzureOpenAITransactionCategoryService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return True
-
-        @property
-        def model_name(self) -> str:
-            return "gpt-4o-mini"
-
-        def classify_rows(self, *, rows, categories):
-            groceries = next(category for category in categories if category.name == "Groceries")
-            return [
-                transaction_import_module.CategorySuggestion(
-                    source_row_number=rows[0].source_row_number,
-                    category_id=groceries.id,
-                    label=groceries.name,
-                    source="assisted",
-                    confidence=0.55,
-                    reason="Assistant suggested category with confidence 0.55",
-                    model="gpt-4o-mini",
-                )
-            ]
-
-    monkeypatch.setattr(transaction_import_module.settings, "classification_debug", True)
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAITransactionCategoryService",
-        FakeAzureOpenAITransactionCategoryService,
-    )
-
-    account_response = client.post(
-        "/api/v1/accounts",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "Debug Account",
-            "type": "checking",
-            "currency": "EUR",
-        },
-    )
-    assert account_response.status_code == 201
-    account_id = account_response.json()["id"]
-
-    groceries_response = client.post(
-        "/api/v1/categories",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "Groceries",
-            "type": "expense",
-            "color": "#22c55e",
-            "icon": "shopping-cart",
-        },
-    )
-    assert groceries_response.status_code == 201
-
-    csv_content = "Fecha,Importe,Merchant\n15/03/2026,-9.90,Unknown Corner Shop\n"
-
-    preview_response = client.post(
-        "/api/v1/transactions/import/preview",
-        headers={"X-User-Id": str(user_id)},
-        files={"file": ("transactions.csv", csv_content, "text/csv")},
-        data={
-            "account_id": account_id,
-            "mapping": '{"date":"Fecha","amount":"Importe","description":"Merchant"}',
-        },
-    )
-
-    assert preview_response.status_code == 200
-    row = preview_response.json()["rows"][0]
-    assert row["category_suggestion_reason"] == "Assistant suggested category with confidence 0.55"
-    assert row["category_suggestion_model"] == "gpt-4o-mini"
-
-
-def test_preview_transaction_import_from_pdf(client, user_id, monkeypatch) -> None:
-    class FakeAzureDocumentIntelligenceOcrService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        def extract_text(self, *, content: bytes) -> OcrExtractionResult:
-            transaction_table = OcrTable(
-                row_count=5,
-                column_count=7,
-                page_number=1,
-                top=7.48,
-                bbox=(0.54, 7.48, 7.73, 8.82),
-                cells=[
-                    OcrTableCell(0, 0, "Fecha de la transacción", "COLUMN_HEADER"),
-                    OcrTableCell(0, 1, "Fecha valor", "COLUMN_HEADER"),
-                    OcrTableCell(0, 2, "Descripción", "COLUMN_HEADER"),
-                    OcrTableCell(0, 3, "Dinero saliente", "COLUMN_HEADER"),
-                    OcrTableCell(0, 5, "Dinero entrante", "COLUMN_HEADER"),
-                    OcrTableCell(0, 6, "Saldo", "COLUMN_HEADER"),
-                    OcrTableCell(1, 0, "1 abr 2026"),
-                    OcrTableCell(1, 1, "1 abr 2026"),
-                    OcrTableCell(1, 2, "Servei d Activitat Fisica (SAF)"),
-                    OcrTableCell(1, 3, "13,00€"),
-                    OcrTableCell(1, 6, "692,91"),
-                    OcrTableCell(
-                        2,
-                        2,
-                        "Referencia: QUOTA D'ABONAMENT MES D'ABRIL 2026",
-                    ),
-                    OcrTableCell(2, 6, "€"),
-                    OcrTableCell(3, 0, "1 abr 2026"),
-                    OcrTableCell(3, 1, "2 abr 2026"),
-                    OcrTableCell(3, 2, "Botiga Olot"),
-                    OcrTableCell(3, 3, "4,98€"),
-                    OcrTableCell(3, 6, "687,93"),
-                ],
-            )
-            return OcrExtractionResult(
-                text="\n".join(
-                    [
-                        "01/04/2026 Grocery Store -12.40",
-                        "02/04/2026 Coffee Shop -3.50",
-                    ]
-                ),
-                page_count=1,
-                tables_markdown=(
-                    "## Table 4\n"
-                    "| Fecha de la transacción | Fecha valor | Descripción | Dinero saliente | "
-                    "| | Dinero entrante | Saldo |\n"
-                    "| --- | --- | --- | --- | --- | --- | --- |\n"
-                    "| 1 abr 2026 | 1 abr 2026 | Servei d Activitat Fisica (SAF) | "
-                    "13,00€ | | | 692,91 |\n"
-                    "| | | Referencia: QUOTA D'ABONAMENT MES D'ABRIL 2026 | | | | € |\n"
-                    "| 1 abr 2026 | 2 abr 2026 | Botiga Olot | 4,98€ | | | 687,93 |\n"
-                ),
-                structured_text=(
-                    "# Page 1\n\n"
-                    "[Table 4]\n"
-                    "| Fecha de la transacción | Fecha valor | Descripción | Dinero saliente | "
-                    "| | Dinero entrante | Saldo |\n"
-                    "| --- | --- | --- | --- | --- | --- | --- |\n"
-                    "| 1 abr 2026 | 1 abr 2026 | Servei d Activitat Fisica (SAF) | "
-                    "13,00€ | | | 692,91 |\n"
-                    "| | | Referencia: QUOTA D'ABONAMENT MES D'ABRIL 2026 | | | | € |\n"
-                    "| 1 abr 2026 | 2 abr 2026 | Botiga Olot | 4,98€ | | | 687,93 |\n"
-                ),
-                tables=[transaction_table],
-            )
-
-    class FakeAzureOpenAIPdfParserService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return False
-
-        def parse_transactions(
-            self,
-            *,
-            structured_text: str,
-            tables_markdown: str,
-        ) -> list[dict[str, str]]:
-            return []
-
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureDocumentIntelligenceOcrService",
-        FakeAzureDocumentIntelligenceOcrService,
-    )
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAIPdfParserService",
-        FakeAzureOpenAIPdfParserService,
-    )
-
-    account_response = client.post(
-        "/api/v1/accounts",
-        headers={"X-User-Id": str(user_id)},
-        json={
-            "name": "PDF Account",
-            "type": "checking",
-            "currency": "EUR",
-        },
-    )
-    assert account_response.status_code == 201
-    account_id = account_response.json()["id"]
-
-    pdf_content = build_text_pdf(["Mocked OCR payload"])
-
-    analyze_response = client.post(
-        "/api/v1/transactions/import/analyze",
-        files={"file": ("transactions.pdf", pdf_content, "application/pdf")},
-        headers={"X-User-Id": str(user_id)},
-    )
-
-    assert analyze_response.status_code == 200
-    analyze_payload = analyze_response.json()
-    assert analyze_payload["source_type"] == "pdf"
-    assert analyze_payload["suggested_mapping"]["date"] == "Fecha"
-    assert analyze_payload["suggested_mapping"]["amount"] == "Importe"
-    assert analyze_payload["suggested_mapping"]["description"] == "Descripción"
-    assert analyze_payload["total_rows"] == 2
-    assert "texto estructurado" in analyze_payload["message"]
-
-    preview_response = client.post(
-        "/api/v1/transactions/import/preview",
-        headers={"X-User-Id": str(user_id)},
-        files={"file": ("transactions.pdf", pdf_content, "application/pdf")},
-        data={
-            "account_id": account_id,
-            "mapping": '{"date":"","amount":"","description":"","category":"","notes":""}',
-        },
-    )
-
-    assert preview_response.status_code == 200
-    preview_payload = preview_response.json()
-    assert preview_payload["source_type"] == "pdf"
-    assert preview_payload["rows"][0]["date"] == "2026-04-01"
-    assert preview_payload["rows"][0]["description"] == "Servei d Activitat Fisica (SAF)"
-    assert preview_payload["rows"][0]["amount"] == "-13.00"
-    assert preview_payload["rows"][0]["validation_errors"] == []
-
-
-def test_pdf_import_uses_llm_fallback_when_table_parser_finds_no_rows(
-    client,
-    user_id,
-    monkeypatch,
-) -> None:
-    class FakeAzureDocumentIntelligenceOcrService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        def extract_text(self, *, content: bytes) -> OcrExtractionResult:
-            return OcrExtractionResult(
-                text="Random OCR text",
-                page_count=1,
-                tables_markdown="## Table 1\n| col | col2 |",
-                structured_text="# Page 1\nSome OCR",
-                tables=[],
-            )
-
-    class FakeAzureOpenAIPdfParserService:
-        def __init__(self, **_: object) -> None:
-            return None
-
-        @property
-        def enabled(self) -> bool:
-            return True
-
-        def parse_transactions(
-            self,
-            *,
-            structured_text: str,
-            tables_markdown: str,
-        ) -> list[dict[str, str]]:
-            return [
-                {
-                    "Fecha": "2026-04-02",
-                    "Descripción": "Ametller Origen",
-                    "Importe": "-2.09",
-                }
-            ]
-
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureDocumentIntelligenceOcrService",
-        FakeAzureDocumentIntelligenceOcrService,
-    )
-    monkeypatch.setattr(
-        transaction_import_module,
-        "AzureOpenAIPdfParserService",
-        FakeAzureOpenAIPdfParserService,
-    )
-
-    analyze_response = client.post(
-        "/api/v1/transactions/import/analyze",
-        files={
-            "file": (
-                "transactions.pdf",
-                build_text_pdf(["Mocked OCR payload"]),
-                "application/pdf",
-            )
-        },
-        headers={"X-User-Id": str(user_id)},
-    )
-
-    assert analyze_response.status_code == 200
-    analyze_payload = analyze_response.json()
-    assert analyze_payload["total_rows"] == 1
-    assert "capa asistida" in analyze_payload["message"]
 
 
 def _make_account(client, user_id, name: str, currency: str = "EUR") -> str:
