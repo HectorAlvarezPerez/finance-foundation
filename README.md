@@ -227,11 +227,40 @@ e instala Chromium antes de lanzar Playwright.
 
 ## Despliegue
 
-No hay instancia alojada ni scripts de despliegue: cada uno monta la suya.
+Construye las imágenes con `apps/backend/Dockerfile` y `apps/frontend/Dockerfile`.
+En el build del frontend, indica la URL pública de la API con
+`NEXT_PUBLIC_API_BASE_URL` (por ejemplo, `https://finanzas.example.com/api/v1`).
+Sirve el frontend y la API bajo HTTPS en el mismo sitio.
 
-- `apps/backend/Dockerfile` y `apps/frontend/Dockerfile` construyen las imágenes de producción.
-- El backend necesita una base de datos PostgreSQL (`DATABASE_URL`) y un `SESSION_SECRET_KEY` aleatorio. Las migraciones se aplican con `uv run alembic upgrade head` (el backend no migra al arrancar).
-- El frontend recibe la URL del backend en el build con `NEXT_PUBLIC_API_BASE_URL`.
+Configura el backend con estas variables antes de ejecutar migraciones o iniciar
+el servicio.
+
+| Variable | Valor |
+| --- | --- |
+| `APP_ENV` | `production` (también es el valor de la imagen del backend). |
+| `DATABASE_URL` | URL del PostgreSQL de esta instancia. Para actualizar, conserva la URL de la instancia existente. |
+| `SESSION_SECRET_KEY` | Secreto aleatorio de al menos 32 caracteres. Para generar uno, ejecuta `openssl rand -hex 32`. |
+| `SESSION_COOKIE_SECURE` | `true`. |
+| `SESSION_COOKIE_SAMESITE` | `lax` para el despliegue bajo el mismo sitio. |
+| `ALLOW_DEV_USER_HEADER` | `false`. |
+| `ALLOW_REGISTRATION` | `false`. |
+| `FRONTEND_ORIGIN` | Origen HTTPS público del frontend, con esquema y sin ruta. |
+
+Antes de actualizar una instancia existente, haz una copia de la base y confirma
+el correo guardado en el usuario que contiene tus datos. Aplica la migración y
+establece su contraseña desde la imagen nueva, contra esa misma base y antes de
+arrancar el backend nuevo. Usa el nombre del servicio de backend de tu Compose en
+lugar de `backend` si es distinto.
+
+```bash
+docker compose run --rm backend alembic upgrade head
+docker compose run --rm backend python -m app.set_owner_password TU_CORREO
+```
+
+El segundo comando pide la contraseña dos veces por un terminal con entrada
+oculta. El mismo comando crea el propietario en una instalación vacía. Después
+arranca la versión nueva, entra con el correo y la contraseña y comprueba que
+sigues viendo tus datos.
 
 ## License
 

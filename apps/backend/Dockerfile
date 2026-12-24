@@ -17,6 +17,7 @@ RUN uv sync --frozen --no-dev
 
 FROM python:3.12-slim AS runner
 
+ENV APP_ENV=production
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PATH="/app/.venv/bin:$PATH"

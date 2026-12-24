@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from app.api.router import api_router
 from app.core.config import settings
 
-is_production = settings.app_env.lower() == "production"
+is_production = settings.app_env.strip().lower() == "production"
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
