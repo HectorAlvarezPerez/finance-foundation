@@ -832,7 +832,9 @@ export interface components {
             /** Amount */
             amount: string;
             /** Line Refs */
-            line_refs: string[];
+            line_refs?: string[];
+            /** Previous Amount */
+            previous_amount?: string | null;
             /**
              * Transaction Id
              * Format: uuid
@@ -958,6 +960,8 @@ export interface components {
              * @default 0
              */
             linked_movements: number;
+            /** Payflow Movements */
+            payflow_movements?: components["schemas"]["TransactionRead"][];
             reconciliation?: components["schemas"]["Reconciliation"] | null;
             /**
              * Uncategorized Movements
@@ -1570,6 +1574,12 @@ export interface components {
             line_refs?: string[];
             /** Notes */
             notes?: string | null;
+            /** Payflow Full Net Amount */
+            payflow_full_net_amount?: string | null;
+            /** Payflow Gross Amount */
+            payflow_gross_amount?: string | null;
+            /** Payflow Role */
+            payflow_role?: ("expense" | "settlement") | null;
             /** Transfer Account Id */
             transfer_account_id?: string | null;
             /** Transfer Transaction Id */

@@ -544,9 +544,20 @@
               "type": "string"
             },
             "maxItems": 500,
-            "minItems": 1,
             "title": "Line Refs",
             "type": "array"
+          },
+          "previous_amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?(?:0|[1-9][0-9]{0,9})\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Amount"
           },
           "transaction_id": {
             "format": "uuid",
@@ -557,8 +568,7 @@
         "required": [
           "action",
           "transaction_id",
-          "amount",
-          "line_refs"
+          "amount"
         ],
         "title": "AttachMovement",
         "type": "object"
@@ -825,6 +835,13 @@
             "default": 0,
             "title": "Linked Movements",
             "type": "integer"
+          },
+          "payflow_movements": {
+            "items": {
+              "$ref": "#/components/schemas/TransactionRead"
+            },
+            "title": "Payflow Movements",
+            "type": "array"
           },
           "reconciliation": {
             "anyOf": [
@@ -2570,6 +2587,45 @@
               }
             ],
             "title": "Notes"
+          },
+          "payflow_full_net_amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?(?:0|[1-9][0-9]{0,9})\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Full Net Amount"
+          },
+          "payflow_gross_amount": {
+            "anyOf": [
+              {
+                "pattern": "^-?(?:0|[1-9][0-9]{0,9})\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Gross Amount"
+          },
+          "payflow_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "expense",
+                  "settlement"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payflow Role"
           },
           "transfer_account_id": {
             "anyOf": [

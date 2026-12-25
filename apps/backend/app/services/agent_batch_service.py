@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.agent_auth import AgentActor
@@ -36,11 +37,18 @@ from app.schemas.agent_batches import (
     Reconciliation,
     Statement,
 )
+from app.schemas.transactions import TransactionRead
 from app.services.agent_batch_lines import BatchLines
 from app.services.categorization_rule_service import match_rule_category
 
 ZERO = Decimal("0.00")
 TRANSFER_MATCH_DAYS = 14
+PAYFLOW_FIELDS = {"payflow_role", "payflow_gross_amount", "payflow_full_net_amount"}
+# Revision 893e654a2e8b preserves either name from the installed Payflow schema.
+PAYFLOW_CHECK_NAMES = {
+    "ck_transactions_payflow_state",
+    "ck_transactions_ck_transactions_payflow_state",
+}
 Change = dict[str, Any]
 
 
@@ -217,17 +225,13 @@ class BatchApplication:
                     self._validate_amount(
                         movement.amount, raw_total, adjustment, bool(movement.line_refs)
                     )
+                elif movement.line_refs and movement.previous_amount is not None:
+                    raise HTTPException(422, "Previous amount is only used for manual corrections")
                 known = lines.already_booked(movement.line_refs, target)
                 if known:
-                    if isinstance(movement, NewMovement) and movement.transfer_transaction_id:
-                        raise HTTPException(
-                            409,
-                            {
-                                "code": "transfer_source_already_booked",
-                                "message": "An already booked line cannot be paired to another leg",
-                            },
-                        )
-                    if isinstance(movement, AttachMovement):
+                    if isinstance(movement, NewMovement):
+                        self._validate_known_creation(movement, lines)
+                    elif isinstance(movement, AttachMovement):
                         self._validate_known_attachment(movement)
                     continue
                 if isinstance(movement, NewMovement):
@@ -240,6 +244,15 @@ class BatchApplication:
                 detail = exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail}
                 raise HTTPException(
                     exc.status_code, {**detail, "movement_number": index + 1}
+                ) from None
+            except IntegrityError as exc:
+                constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+                if constraint is None:
+                    constraint = str(exc.orig).removeprefix("CHECK constraint failed: ")
+                if constraint not in PAYFLOW_CHECK_NAMES:
+                    raise
+                raise HTTPException(
+                    422, {"code": "invalid_payflow_amounts", "movement_number": index + 1}
                 ) from None
             for ref in movement.line_refs:
                 lines.save(ref, disposition, transaction_id=row.id)
@@ -284,6 +297,8 @@ class BatchApplication:
                 or not statement.date_from <= movement.date <= statement.date_to
             ):
                 raise HTTPException(422, "Statement movements need bank lines and a date in range")
+            if isinstance(movement, AttachMovement) and not movement.line_refs:
+                raise HTTPException(422, "Statement attachments require bank lines")
         total = sum((line.amount for line in self.payload.bank_lines), ZERO)
         expected = statement.opening_balance + total
         if expected != statement.closing_balance:
@@ -351,6 +366,7 @@ class BatchApplication:
         lines: BatchLines,
     ) -> Transaction:
         transfer = accounts.get(draft.transfer_account_id) if draft.transfer_account_id else None
+        payflow = draft.model_dump(include=PAYFLOW_FIELDS)
         opposite = None
         if transfer is not None and (
             transfer.id == account.id
@@ -414,6 +430,7 @@ class BatchApplication:
             user_id=self.user_id,
             payload={
                 **common,
+                **payflow,
                 "account_id": account.id,
                 "amount": draft.amount,
             },
@@ -448,6 +465,8 @@ class BatchApplication:
             self.summary.created_movements += 1
             self._summarize_movement(row, category, draft.amount)
             self._report_adjustment(row.id, draft.adjustment, previous=ZERO)
+            if row.payflow_role is not None:
+                self.summary.payflow_movements.append(TransactionRead.model_validate(row))
         return row
 
     def _check_legacy_duplicates(
@@ -457,7 +476,8 @@ class BatchApplication:
         lines: BatchLines,
         transfer_account_id: UUID | None,
     ) -> None:
-        values = {(draft.date, draft.amount)}
+        draft_value = (draft.date, draft.amount)
+        values = {draft_value}
         values.update((lines.lines[ref].date, lines.lines[ref].amount) for ref in draft.line_refs)
         candidates: set[UUID] = set()
         for day, amount in values:
@@ -465,9 +485,15 @@ class BatchApplication:
             transfer_window = Transaction.date.between(
                 day - timedelta(days=TRANSFER_MATCH_DAYS), day + timedelta(days=TRANSFER_MATCH_DAYS)
             )
+            same_amount = Transaction.amount == amount
+            if (day, amount) == draft_value and draft.payflow_full_net_amount is not None:
+                same_amount = or_(
+                    same_amount,
+                    Transaction.payflow_full_net_amount == draft.payflow_full_net_amount,
+                )
             source_match = (
                 (Transaction.account_id == account_id)
-                & (Transaction.amount == amount)
+                & same_amount
                 & or_(nearby, (Transaction.transfer_group_id.is_not(None) & transfer_window))
                 & ~select(AgentBankLine.id)
                 .where(AgentBankLine.transaction_id == Transaction.id)
@@ -502,6 +528,26 @@ class BatchApplication:
                     "transaction_ids": sorted(str(candidate) for candidate in candidates),
                 },
             )
+
+    def _validate_known_creation(self, draft: NewMovement, lines: BatchLines) -> None:
+        if draft.transfer_transaction_id:
+            raise HTTPException(
+                409,
+                {
+                    "code": "transfer_source_already_booked",
+                    "message": "An already booked line cannot be paired to another leg",
+                },
+            )
+        if draft.model_dump(include=PAYFLOW_FIELDS):
+            transaction_id = lines.known[draft.line_refs[0]].transaction_id
+            assert transaction_id is not None  # BatchLines.already_booked verifies the link.
+            row = self.db.get(Transaction, transaction_id)
+            if (
+                row is None
+                or row.amount != draft.amount
+                or any(getattr(row, field) != getattr(draft, field) for field in PAYFLOW_FIELDS)
+            ):
+                raise HTTPException(409, {"code": "known_payflow_movement_changed"})
 
     def _validate_known_attachment(self, draft: AttachMovement) -> None:
         movement = self.db.get(Transaction, draft.transaction_id)
@@ -555,20 +601,20 @@ class BatchApplication:
             if row.category_id is None and row.transfer_group_id is None:
                 self.summary.uncategorized_movements += 1
         else:
-            require_mutable_movement(row)
+            if row.payflow_role != "expense":
+                require_mutable_movement(row)
             if row.transfer_group_id is not None:
                 raise HTTPException(422, "A transfer leg cannot receive attachments")
-            if not earlier_lines and draft.adjustment is None:
-                raise HTTPException(422, "Attaching to a manual movement requires an adjustment")
-            old_raw = sum((line.amount for line in earlier_lines), ZERO)
-            self._validate_amount(draft.amount, old_raw + raw_total, draft.adjustment, True)
-            previous_adjustment = row.amount - old_raw
+            previous_adjustment = self._validate_attachment(draft, row, earlier_lines, raw_total)
             delta = draft.amount - row.amount
             row = self.movements.update(row, payload={"amount": draft.amount})
             self.summary.attached_movements += 1
             category = self._require_category(row.category_id) if row.category_id else None
             self._summarize_movement(row, category, delta)
-            self._report_adjustment(row.id, draft.adjustment, previous=previous_adjustment)
+            if draft.line_refs:
+                self._report_adjustment(row.id, draft.adjustment, previous=previous_adjustment)
+            if row.payflow_role is not None:
+                self.summary.payflow_movements.append(TransactionRead.model_validate(row))
 
         self.changes.append(
             {
@@ -579,6 +625,27 @@ class BatchApplication:
             }
         )
         return row
+
+    def _validate_attachment(
+        self,
+        draft: AttachMovement,
+        row: Transaction,
+        earlier_lines: list[AgentBankLine],
+        raw_total: Decimal,
+    ) -> Decimal:
+        if not draft.line_refs:
+            if row.payflow_role != "expense" or earlier_lines or draft.adjustment is not None:
+                raise HTTPException(422, "This attachment requires bank lines")
+            if draft.previous_amount is None:
+                raise HTTPException(422, "Manual Payflow corrections require the previous amount")
+            if draft.previous_amount != row.amount:
+                raise HTTPException(409, {"code": "payflow_previous_amount_changed"})
+            return ZERO
+        if not earlier_lines and draft.adjustment is None:
+            raise HTTPException(422, "Attaching to a manual movement requires an adjustment")
+        old_raw = sum((line.amount for line in earlier_lines), ZERO)
+        self._validate_amount(draft.amount, old_raw + raw_total, draft.adjustment, True)
+        return row.amount - old_raw
 
     @staticmethod
     def _validate_amount(

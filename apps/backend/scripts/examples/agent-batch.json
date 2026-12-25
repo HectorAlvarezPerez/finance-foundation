@@ -7,7 +7,7 @@
     "from": "2026-11-01",
     "to": "2026-11-30",
     "opening_balance": "1000.00",
-    "closing_balance": "921.00",
+    "closing_balance": "913.00",
     "create_opening_balance": true
   },
   "bank_lines": [
@@ -15,7 +15,9 @@
     {"ref": "l2", "date": "2026-11-03", "amount": "30.00", "description": "Bizum sintético", "bank_id": "demo-2"},
     {"ref": "l3", "date": "2026-11-04", "amount": "10.00", "description": "Devolución sintética", "bank_id": "demo-3"},
     {"ref": "l4", "date": "2026-11-08", "amount": "-20.00", "description": "Traspaso sintético", "bank_id": "demo-4"},
-    {"ref": "l5", "date": "2026-11-10", "amount": "1.00", "description": "Abono sintético", "bank_id": "demo-5"}
+    {"ref": "l5", "date": "2026-11-10", "amount": "1.00", "description": "Abono sintético", "bank_id": "demo-5"},
+    {"ref": "l6", "date": "2026-11-12", "amount": "-12.00", "description": "Consumo Payflow sintético", "bank_id": "demo-6"},
+    {"ref": "l7", "date": "2026-11-28", "amount": "4.00", "description": "Liquidación Payflow sintética", "bank_id": "demo-7"}
   ],
   "transactions": [
     {
@@ -34,6 +36,25 @@
       "description": "Traspaso a ahorro",
       "transfer_account_id": "20000000-0000-4000-8000-000000000002",
       "line_refs": ["l4"]
+    },
+    {
+      "action": "check",
+      "date": "2026-11-12",
+      "amount": "-12.00",
+      "description": "Consumo Payflow sintético",
+      "category_id": "30000000-0000-4000-8000-000000000001",
+      "line_refs": ["l6"],
+      "payflow_role": "expense",
+      "payflow_gross_amount": "18.00",
+      "payflow_full_net_amount": "12.00"
+    },
+    {
+      "action": "check",
+      "date": "2026-11-28",
+      "amount": "4.00",
+      "description": "Liquidación Payflow sintética",
+      "line_refs": ["l7"],
+      "payflow_role": "settlement"
     }
   ],
   "ignored_lines": [

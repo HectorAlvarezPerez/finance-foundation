@@ -230,8 +230,10 @@ def test_should_page_by_id_when_postgres_rows_share_a_date(postgres_engine):
         assert observed == sorted(ids)
 
 
+@pytest.mark.parametrize("payflow", [False, True])
 def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurrently(
     postgres_engine,
+    payflow,
 ):
     command.upgrade(Config("alembic.ini"), "head")
     token = generate_agent_token()
@@ -283,12 +285,24 @@ def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurr
             }
         ],
     }
+    if payflow:
+        batch["transactions"][0].update(
+            payflow_role="expense", payflow_gross_amount="9.00", payflow_full_net_amount="7.00"
+        )
+    headers = {"Authorization": f"Bearer {token}"}
     with postgres_client(postgres_engine) as client, ThreadPoolExecutor(max_workers=2) as pool:
+        if payflow:
+            invalid_transaction = {**batch["transactions"][0], "payflow_gross_amount": "6.00"}
+            invalid = client.post(
+                "/api/v1/agent-batches",
+                headers=headers,
+                json={**batch, "transactions": [invalid_transaction]},
+            )
+            assert invalid.status_code == 422, invalid.text
+            assert invalid.json()["detail"]["code"] == "invalid_payflow_amounts"
 
         def submit():
-            return client.post(
-                "/api/v1/agent-batches", headers={"Authorization": f"Bearer {token}"}, json=batch
-            )
+            return client.post("/api/v1/agent-batches", headers=headers, json=batch)
 
         one, two = pool.submit(submit), pool.submit(submit)
         first, second = one.result(), two.result()
@@ -298,6 +312,57 @@ def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurr
     with Session(postgres_engine) as db:
         for table in (Transaction, AgentBankLine, AgentBatch):
             assert db.scalar(sa.select(sa.func.count()).select_from(table)) == 1
+
+    if payflow:
+        expense = first.json()["summary"]["payflow_movements"][0]
+        assert expense["payflow_reimbursement_amount"] == "3.00"
+        correction_id = str(uuid4())
+        correction = {
+            "id": correction_id,
+            "dry_run": False,
+            "statement": {
+                "account_id": account_id,
+                "from": "2025-04-01",
+                "to": "2025-04-30",
+                "opening_balance": "-4.00",
+                "closing_balance": "-3.00",
+            },
+            "bank_lines": [
+                {
+                    "ref": "b",
+                    "date": "2025-04-04",
+                    "amount": "1.00",
+                    "description": "Synthetic share",
+                }
+            ],
+            "transactions": [
+                {
+                    "action": "attach",
+                    "line_refs": ["b"],
+                    "amount": "-3.00",
+                    "transaction_id": expense["id"],
+                }
+            ],
+        }
+        with postgres_client(postgres_engine) as client:
+            response = client.post("/api/v1/agent-batches", headers=headers, json=correction)
+            assert response.status_code == 200, response.text
+            updated = response.json()["summary"]["payflow_movements"][0]
+            assert (updated["date"], updated["payflow_reimbursement_amount"]) == (
+                expense["date"],
+                "4.00",
+            )
+            for batch_id, count in [
+                (correction_id, "restored_movements"),
+                (batch["id"], "removed_movements"),
+            ]:
+                undone = client.post(
+                    f"/api/v1/agent-batches/{batch_id}/undo",
+                    headers=headers,
+                    json={"dry_run": False},
+                )
+                assert undone.status_code == 200, undone.text
+                assert undone.json()[count] == 1
 
 
 @pytest.mark.parametrize("method", ["DELETE", "PATCH"])
