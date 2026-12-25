@@ -417,6 +417,18 @@ class BatchApplication:
             rules = CategorizationRuleRepository(self.db).list_for_user(user_id=self.user_id)
             category_id = match_rule_category(rules, draft.description)
         category = self._require_category(category_id) if category_id is not None else None
+        if (
+            draft.payflow_role == "expense"
+            and category is not None
+            and category.type == CategoryType.TRANSFER
+        ):
+            raise HTTPException(
+                422,
+                {
+                    "code": "payflow_transfer_category",
+                    "message": "A Payflow expense cannot use a transfer category",
+                },
+            )
         common = {
             "category_id": category_id,
             "date": draft.date,
@@ -544,10 +556,52 @@ class BatchApplication:
             row = self.db.get(Transaction, transaction_id)
             if (
                 row is None
-                or row.amount != draft.amount
                 or any(getattr(row, field) != getattr(draft, field) for field in PAYFLOW_FIELDS)
+                or (
+                    row.amount != draft.amount
+                    and not self._matches_payflow_overlap(row, draft, lines)
+                )
             ):
                 raise HTTPException(409, {"code": "known_payflow_movement_changed"})
+
+    def _matches_payflow_overlap(
+        self, row: Transaction, draft: NewMovement, lines: BatchLines
+    ) -> bool:
+        # A replay can use the amount audited when the most recent of its lines was booked.
+        batch_ids = {lines.known[ref].batch_id for ref in draft.line_refs}
+        original = self._latest_bank_movement_change(row.id, batch_ids)
+        if original is None or Decimal(original["after"]["amount"]) != draft.amount:
+            return False
+        latest = self._latest_bank_movement_change(row.id)
+        return (
+            latest is not None
+            and latest.get("action") == "attach"
+            and latest["after"] == snapshot(row)
+        )
+
+    def _latest_bank_movement_change(
+        self, transaction_id: UUID, batch_ids: set[UUID] | None = None
+    ) -> Change | None:
+        query = (
+            select(AgentBatch.changes)
+            .join(AgentBankLine, AgentBankLine.batch_id == AgentBatch.id)
+            .where(AgentBankLine.transaction_id == transaction_id, AgentBatch.undone_at.is_(None))
+        )
+        if batch_ids is not None:
+            query = query.where(AgentBatch.id.in_(batch_ids))
+        changes = self.db.scalar(
+            query.order_by(AgentBatch.created_at.desc(), AgentBatch.id.desc()).limit(1)
+        )
+        if changes is None:
+            return None
+        return next(
+            (
+                change
+                for change in changes["rows"]
+                if change["kind"] == "transaction" and change["after"]["id"] == str(transaction_id)
+            ),
+            None,
+        )
 
     def _validate_known_attachment(self, draft: AttachMovement) -> None:
         movement = self.db.get(Transaction, draft.transaction_id)

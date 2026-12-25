@@ -352,6 +352,13 @@ def test_should_book_only_once_when_the_same_postgres_batch_is_submitted_concurr
                 expense["date"],
                 "4.00",
             )
+            overlap = client.post(
+                "/api/v1/agent-batches",
+                headers=headers,
+                json={**batch, "id": str(uuid4()), "dry_run": True},
+            )
+            assert overlap.status_code == 200, overlap.text
+            assert overlap.json()["summary"]["bank_lines"][0]["status"] == "known"
             for batch_id, count in [
                 (correction_id, "restored_movements"),
                 (batch["id"], "removed_movements"),

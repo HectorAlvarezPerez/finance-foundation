@@ -38,11 +38,11 @@ def batch_api(client, user_id, agent_headers):
             assert response.status_code == 201, response.text
             return response.json()["id"]
 
-        def category(self):
+        def category(self, category_type="expense"):
             response = client.post(
                 "/api/v1/categories",
                 headers=self.session,
-                json={"name": "Synthetic expense", "type": "expense"},
+                json={"name": f"Synthetic {category_type}", "type": category_type},
             )
             assert response.status_code == 201, response.text
             return response.json()["id"]
@@ -1032,6 +1032,16 @@ def test_should_book_payflow_expense_and_settlement_then_reconcile_a_late_share(
             "line_refs": ["a"],
         }
     ]
+    preview = batch_api.post({**late, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["state"] == "dry_run"
+    reconciliation = preview.json()["summary"]["reconciliation"]
+    assert reconciliation["opening_gap_before"] == "0.00"
+    assert reconciliation["opening_gap_after"] == "3.00"
+    assert reconciliation["closing_gap_after"] == "0.00"
+    assert "Opening balance gap remains after this batch" in preview.json()["summary"]["warnings"]
+    assert database_counts() == (2, 2, 0, 1)
+
     correction = batch_api.post(late)
     assert correction.status_code == 200, correction.text
     assert batch_api.post(late).json() == correction.json()
@@ -1072,6 +1082,87 @@ def test_should_book_payflow_expense_and_settlement_then_reconcile_a_late_share(
     assert batch_api.post(late).status_code == 409
     assert batch_api.undo(original["id"]).json()["removed_movements"] == 2
     assert database_counts() == (0, 0, 0, 2)
+
+
+@pytest.mark.parametrize("difference", [None, "changed_draft", "unaudited_amount"])
+def test_should_recognize_the_audited_payflow_amount_on_an_overlapping_statement(
+    batch_api, difference
+):
+    original = make_batch(batch_api)
+    original["statement"]["to"] = "2026-11-10"
+    original["bank_lines"][0]["bank_id"] = "synthetic-charge"
+    original["transactions"][0].update(
+        payflow_role="expense", payflow_gross_amount="19.00", payflow_full_net_amount="10.00"
+    )
+    first = batch_api.post(original)
+    assert first.status_code == 200, first.text
+    transaction_id = first.json()["summary"]["payflow_movements"][0]["id"]
+    late = make_batch(batch_api, original["statement"]["account_id"])
+    late["statement"].update(
+        {"from": "2026-11-11", "opening_balance": "990.00", "closing_balance": "993.00"}
+    )
+    late["bank_lines"][0].update(date="2026-11-14", amount="3.00", description="Synthetic share")
+    late["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": transaction_id,
+            "amount": "-7.00",
+            "line_refs": ["a"],
+        }
+    ]
+    corrected = batch_api.post(late)
+    assert corrected.status_code == 200, corrected.text
+
+    overlap = {**original, "id": str(uuid4())}
+    if difference == "changed_draft":
+        overlap["transactions"][0].update(
+            amount="-9.00", adjustment={"amount": "1.00", "reason": "Changed synthetic amount"}
+        )
+    elif difference == "unaudited_amount":
+        with TestingSessionLocal() as db:
+            row = db.scalars(select(Transaction)).one()
+            row.amount = Decimal("-8.00")
+            db.commit()
+    result = batch_api.post(overlap)
+    if difference is None:
+        assert result.status_code == 200, result.text
+        summary = result.json()["summary"]
+        assert summary["bank_lines"][0]["status"] == "known"
+        assert summary["bank_lines"][0]["transaction_id"] == transaction_id
+        assert summary["created_movements"] == 0
+        with TestingSessionLocal() as db:
+            assert db.scalars(select(Transaction)).one().amount == Decimal("-7.00")
+    else:
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"]["code"] == "known_payflow_movement_changed"
+        assert database_counts() == (1, 2, 0, 2)
+
+
+@pytest.mark.parametrize("assignment", ["explicit", "rule"])
+def test_should_reject_payflow_consumption_with_a_transfer_category(batch_api, client, assignment):
+    payload = make_batch(batch_api)
+    draft = payload["transactions"][0]
+    draft.update(
+        payflow_role="expense", payflow_gross_amount="19.00", payflow_full_net_amount="10.00"
+    )
+    category_id = batch_api.category("transfer")
+    if assignment == "explicit":
+        draft["category_id"] = category_id
+    else:
+        rule = client.post(
+            "/api/v1/categorization-rules",
+            headers=batch_api.session,
+            json={
+                "category_id": category_id,
+                "match_type": "equals",
+                "pattern": draft["description"],
+            },
+        )
+        assert rule.status_code == 201, rule.text
+    response = batch_api.post(payload)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "payflow_transfer_category"
+    assert database_counts() == (0, 0, 0, 0)
 
 
 def test_should_check_the_previous_amount_when_correcting_an_unlinked_payflow_expense(
