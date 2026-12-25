@@ -35,6 +35,7 @@ def undo_batch(
     _require_no_dependent_batches(db, actor.user_id, batch, changes)
     checked = []
     conflicts = []
+    payflow_conflict = False
     for change in changes:
         table = Transaction if change["kind"] == "transaction" else Budget
         after = change["after"]
@@ -46,11 +47,17 @@ def undo_batch(
             )
             .with_for_update()
         )
-        if row is None or not _matches_snapshot(row, after):
+        matches = row is not None and _matches_snapshot(row, after)
+        reverses_payflow_write = (
+            after.get("payflow_role") is not None and change.get("action") != "link"
+        )
+        if not matches:
             conflicts.append({"kind": change["kind"], "id": after["id"]})
+            payflow_conflict = payflow_conflict or reverses_payflow_write
         if row is not None:
             if isinstance(row, Transaction) and change.get("action") != "link":
-                require_mutable_movement(row)
+                if not reverses_payflow_write:
+                    require_mutable_movement(row)
             checked.append((change, row))
 
     line_count = (
@@ -63,7 +70,7 @@ def undo_batch(
     )
     if line_count != batch.changes["bank_line_count"]:
         conflicts.append({"kind": "bank_lines", "id": str(batch_id)})
-    if conflicts and not payload.force:
+    if conflicts and (not payload.force or payflow_conflict):
         raise HTTPException(409, {"code": "undo_conflict", "items": conflicts})
 
     restored_line_count = 0

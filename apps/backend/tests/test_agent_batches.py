@@ -12,6 +12,8 @@ from app.models.agent import AgentBankLine, AgentBatch, AgentToken
 from app.models.budget import Budget
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.schemas.agent_batches import AgentBatchRequest
+from app.services.agent_batch_service import _payload_hash
 
 ROUTE = "/api/v1/agent-batches"
 
@@ -36,11 +38,11 @@ def batch_api(client, user_id, agent_headers):
             assert response.status_code == 201, response.text
             return response.json()["id"]
 
-        def category(self):
+        def category(self, category_type="expense"):
             response = client.post(
                 "/api/v1/categories",
                 headers=self.session,
-                json={"name": "Synthetic expense", "type": "expense"},
+                json={"name": f"Synthetic {category_type}", "type": category_type},
             )
             assert response.status_code == 201, response.text
             return response.json()["id"]
@@ -126,6 +128,32 @@ def test_should_book_once_when_the_same_batch_is_sent_twice(batch_api):
     changed = deepcopy(payload)
     changed["transactions"][0]["description"] = "Another description"
     assert batch_api.post(changed).status_code == 409
+
+
+def test_should_preserve_the_hash_of_batches_recorded_before_payflow_support():
+    payload = AgentBatchRequest.model_validate(
+        {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "account_id": "00000000-0000-4000-8000-000000000002",
+            "transactions": [
+                {
+                    "action": "create",
+                    "date": "2026-11-02",
+                    "amount": "-10.00",
+                    "description": "Synthetic entry",
+                },
+                {
+                    "action": "attach",
+                    "transaction_id": "00000000-0000-4000-8000-000000000003",
+                    "amount": "-7.00",
+                    "line_refs": ["a"],
+                },
+            ],
+        }
+    )
+    assert (
+        _payload_hash(payload) == "fee1395dfadd64c01126835fee42ac87751f54fa1d3e6dd31f3e43b051aea0ca"
+    )
 
 
 def test_should_keep_both_lines_when_the_bank_reports_two_identical_purchases(batch_api):
@@ -903,7 +931,7 @@ def test_should_allow_linking_and_undo_when_a_payflow_amount_stays_the_same(batc
 
 
 @pytest.mark.parametrize("role,amount", [("expense", "-10.00"), ("settlement", "10.00")])
-def test_should_refuse_attachment_and_forced_undo_when_the_target_is_payflow(
+def test_should_refuse_invalid_payflow_attachment_and_forced_undo_of_a_retagged_row(
     batch_api, role, amount
 ):
     payload = make_batch(batch_api)
@@ -932,10 +960,332 @@ def test_should_refuse_attachment_and_forced_undo_when_the_target_is_payflow(
             "line_refs": ["a"],
         }
     ]
-    for response in (batch_api.post(attach), batch_api.undo(payload["id"], force=True)):
-        assert response.status_code == 409, response.text
-        assert response.json()["detail"]["code"] == "payflow_read_only"
+    response = batch_api.post(attach)
+    expected = (422, "invalid_payflow_amounts") if role == "expense" else (409, "payflow_read_only")
+    assert (response.status_code, response.json()["detail"]["code"]) == expected
+    undo = batch_api.undo(payload["id"], force=True)
+    assert undo.status_code == 409
+    assert undo.json()["detail"]["code"] == "payflow_read_only"
     assert database_counts() == (1, 1, 0, 1)
+
+
+def test_should_book_payflow_expense_and_settlement_then_reconcile_a_late_share(batch_api, client):
+    original = make_batch(batch_api)
+    original.pop("dry_run")
+    original["statement"].update(to="2026-11-10", opening_balance="0.00", closing_balance="-6.00")
+    account_id = original["statement"]["account_id"]
+    original["bank_lines"].append(
+        {"ref": "s", "date": "2026-11-04", "amount": "4.00", "description": "Synthetic settlement"}
+    )
+    original["transactions"][0].update(
+        payflow_role="expense",
+        payflow_gross_amount="19.00",
+        payflow_full_net_amount="10.00",
+        category_id=batch_api.category(),
+        notes="Synthetic note",
+    )
+    original["transactions"].append(
+        {
+            "action": "check",
+            "date": "2026-11-04",
+            "amount": "4.00",
+            "description": "Synthetic settlement",
+            "line_refs": ["s"],
+            "payflow_role": "settlement",
+        }
+    )
+    preview = batch_api.post(original)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["state"] == "dry_run"
+    expense, settlement = preview.json()["summary"]["payflow_movements"]
+    assert expense["payflow_gross_amount"] == "19.00"
+    assert expense["payflow_full_net_amount"] == "10.00"
+    assert expense["payflow_savings_amount"] == "9.00"
+    assert settlement["payflow_role"] == "settlement"
+    assert settlement["payflow_full_net_amount"] is None
+    assert database_counts() == (0, 0, 0, 0)
+
+    original["dry_run"] = False
+    posted = batch_api.post(original)
+    assert posted.status_code == 200, posted.text
+    assert batch_api.post(original).json() == posted.json()
+    expense = posted.json()["summary"]["payflow_movements"][0]
+    transaction_id = expense["id"]
+    overlap = deepcopy(original)
+    overlap["id"] = str(uuid4())
+    overlap["transactions"][0]["payflow_gross_amount"] = "20.00"
+    conflict = batch_api.post(overlap)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "known_payflow_movement_changed"
+    assert database_counts() == (2, 2, 0, 1)
+
+    late = make_batch(batch_api, account_id)
+    late["statement"].update(
+        {"from": "2026-11-11", "opening_balance": "-6.00", "closing_balance": "-3.00"}
+    )
+    late["bank_lines"][0].update(date="2026-11-14", amount="3.00", description="Synthetic share")
+    late["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": transaction_id,
+            "amount": "-7.00",
+            "line_refs": ["a"],
+        }
+    ]
+    preview = batch_api.post({**late, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["state"] == "dry_run"
+    reconciliation = preview.json()["summary"]["reconciliation"]
+    assert reconciliation["opening_gap_before"] == "0.00"
+    assert reconciliation["opening_gap_after"] == "3.00"
+    assert reconciliation["closing_gap_after"] == "0.00"
+    assert "Opening balance gap remains after this batch" in preview.json()["summary"]["warnings"]
+    assert database_counts() == (2, 2, 0, 1)
+
+    correction = batch_api.post(late)
+    assert correction.status_code == 200, correction.text
+    assert batch_api.post(late).json() == correction.json()
+    summary = correction.json()["summary"]
+    assert summary["bank_lines"][0]["status"] == "attached"
+    assert summary["reconciliation"]["app_close_after"] == "-3.00"
+    assert summary["reconciliation"]["closing_gap_after"] == "0.00"
+    assert summary["reconciliation"]["bank_line_total"] == "3.00"
+    assert summary["expenses"] == "-3.00"
+    corrected = summary["payflow_movements"][0]
+    assert corrected["amount"] == "-7.00"
+    assert corrected["payflow_reimbursement_amount"] == "3.00"
+    for field in (
+        "id",
+        "date",
+        "description",
+        "notes",
+        "category_id",
+        "created_at",
+        "payflow_gross_amount",
+        "payflow_full_net_amount",
+    ):
+        assert corrected[field] == expense[field]
+    read = client.get(f"/api/v1/transactions/{transaction_id}", headers=batch_api.headers)
+    assert read.json()["payflow_reimbursement_amount"] == "3.00"
+
+    assert (
+        batch_api.undo(original["id"], force=True).json()["detail"]["code"] == "dependent_batches"
+    )
+    assert batch_api.undo(late["id"], dry_run=True).json()["state"] == "dry_run"
+    assert database_counts() == (2, 3, 0, 2)
+    undone = batch_api.undo(late["id"])
+    assert undone.json()["restored_movements"] == 1
+    assert batch_api.undo(late["id"]).json() == undone.json()
+    restored = client.get(f"/api/v1/transactions/{transaction_id}", headers=batch_api.headers)
+    assert restored.json()["amount"] == "-10.00"
+    assert restored.json()["updated_at"] == expense["updated_at"]
+    assert batch_api.post(late).status_code == 409
+    assert batch_api.undo(original["id"]).json()["removed_movements"] == 2
+    assert database_counts() == (0, 0, 0, 2)
+
+
+@pytest.mark.parametrize("difference", [None, "changed_draft", "unaudited_amount"])
+def test_should_recognize_the_audited_payflow_amount_on_an_overlapping_statement(
+    batch_api, difference
+):
+    original = make_batch(batch_api)
+    original["statement"]["to"] = "2026-11-10"
+    original["bank_lines"][0]["bank_id"] = "synthetic-charge"
+    original["transactions"][0].update(
+        payflow_role="expense", payflow_gross_amount="19.00", payflow_full_net_amount="10.00"
+    )
+    first = batch_api.post(original)
+    assert first.status_code == 200, first.text
+    transaction_id = first.json()["summary"]["payflow_movements"][0]["id"]
+    late = make_batch(batch_api, original["statement"]["account_id"])
+    late["statement"].update(
+        {"from": "2026-11-11", "opening_balance": "990.00", "closing_balance": "993.00"}
+    )
+    late["bank_lines"][0].update(date="2026-11-14", amount="3.00", description="Synthetic share")
+    late["transactions"] = [
+        {
+            "action": "attach",
+            "transaction_id": transaction_id,
+            "amount": "-7.00",
+            "line_refs": ["a"],
+        }
+    ]
+    corrected = batch_api.post(late)
+    assert corrected.status_code == 200, corrected.text
+
+    overlap = {**original, "id": str(uuid4())}
+    if difference == "changed_draft":
+        overlap["transactions"][0].update(
+            amount="-9.00", adjustment={"amount": "1.00", "reason": "Changed synthetic amount"}
+        )
+    elif difference == "unaudited_amount":
+        with TestingSessionLocal() as db:
+            row = db.scalars(select(Transaction)).one()
+            row.amount = Decimal("-8.00")
+            db.commit()
+    result = batch_api.post(overlap)
+    if difference is None:
+        assert result.status_code == 200, result.text
+        summary = result.json()["summary"]
+        assert summary["bank_lines"][0]["status"] == "known"
+        assert summary["bank_lines"][0]["transaction_id"] == transaction_id
+        assert summary["created_movements"] == 0
+        with TestingSessionLocal() as db:
+            assert db.scalars(select(Transaction)).one().amount == Decimal("-7.00")
+    else:
+        assert result.status_code == 409, result.text
+        assert result.json()["detail"]["code"] == "known_payflow_movement_changed"
+        assert database_counts() == (1, 2, 0, 2)
+
+
+@pytest.mark.parametrize("assignment", ["explicit", "rule"])
+def test_should_reject_payflow_consumption_with_a_transfer_category(batch_api, client, assignment):
+    payload = make_batch(batch_api)
+    draft = payload["transactions"][0]
+    draft.update(
+        payflow_role="expense", payflow_gross_amount="19.00", payflow_full_net_amount="10.00"
+    )
+    category_id = batch_api.category("transfer")
+    if assignment == "explicit":
+        draft["category_id"] = category_id
+    else:
+        rule = client.post(
+            "/api/v1/categorization-rules",
+            headers=batch_api.session,
+            json={
+                "category_id": category_id,
+                "match_type": "equals",
+                "pattern": draft["description"],
+            },
+        )
+        assert rule.status_code == 201, rule.text
+    response = batch_api.post(payload)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "payflow_transfer_category"
+    assert database_counts() == (0, 0, 0, 0)
+
+
+def test_should_check_the_previous_amount_when_correcting_an_unlinked_payflow_expense(
+    batch_api, client
+):
+    account_id = batch_api.account()
+    transaction_id = batch_api.transaction(account_id, "-12.00")
+    with TestingSessionLocal() as db:
+        row = db.scalars(select(Transaction)).one()
+        row.payflow_role = "expense"
+        row.payflow_gross_amount = Decimal("25.00")
+        row.payflow_full_net_amount = Decimal("17.00")
+        db.commit()
+
+    batch = {
+        "id": str(uuid4()),
+        "account_id": account_id,
+        "dry_run": False,
+        "transactions": [
+            {
+                "action": "attach",
+                "transaction_id": transaction_id,
+                "amount": "-9.00",
+                "previous_amount": "-12.00",
+            }
+        ],
+    }
+    without_previous = deepcopy(batch)
+    without_previous["transactions"][0].pop("previous_amount")
+    assert batch_api.post(without_previous).status_code == 422
+    posted = batch_api.post(batch)
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["summary"]["adjustments"] == []
+    assert (
+        posted.json()["summary"]["payflow_movements"][0]["payflow_reimbursement_amount"] == "8.00"
+    )
+    stale = batch_api.post({**batch, "id": str(uuid4())})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "payflow_previous_amount_changed"
+
+    with TestingSessionLocal() as db:
+        row = db.scalars(select(Transaction)).one()
+        row.notes = "Synthetic edit outside the batch"
+        db.commit()
+    assert batch_api.undo(batch["id"], force=True).json()["detail"]["code"] == "undo_conflict"
+    with TestingSessionLocal() as db:
+        row = db.scalars(select(Transaction)).one()
+        audit = db.get(AgentBatch, UUID(batch["id"]))
+        assert audit is not None
+        row.notes = None
+        row.updated_at = datetime.fromisoformat(audit.changes["rows"][0]["after"]["updated_at"])
+        db.commit()
+    assert batch_api.undo(batch["id"]).json()["restored_movements"] == 1
+    restored = client.get(
+        f"/api/v1/transactions/{transaction_id}", headers=batch_api.headers
+    ).json()
+    assert restored["amount"] == "-12.00"
+    assert restored["payflow_full_net_amount"] == "17.00"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"payflow_role": "expense"},
+        {
+            "payflow_role": "expense",
+            "payflow_gross_amount": "9.00",
+            "payflow_full_net_amount": "11.00",
+        },
+        {
+            "payflow_role": "expense",
+            "payflow_gross_amount": "15.00",
+            "payflow_full_net_amount": "9.00",
+        },
+        {
+            "payflow_role": "expense",
+            "payflow_gross_amount": "15.00",
+            "payflow_full_net_amount": "11.00",
+            "amount": "0.00",
+        },
+        {"payflow_role": "settlement"},
+        {"payflow_role": "settlement", "amount": "5.00", "payflow_gross_amount": "5.00"},
+        {"payflow_gross_amount": "15.00", "payflow_full_net_amount": "11.00"},
+    ],
+)
+def test_should_reject_payflow_values_that_violate_the_transaction_model(batch_api, values):
+    draft = {
+        "action": "check",
+        "date": "2026-11-02",
+        "amount": "-10.00",
+        "description": "Synthetic charge",
+        **values,
+    }
+    payload = {"id": str(uuid4()), "account_id": batch_api.account(), "transactions": [draft]}
+    response = batch_api.post(payload)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == {"code": "invalid_payflow_amounts", "movement_number": 1}
+    assert database_counts() == (0, 0, 0, 0)
+
+
+def test_should_check_for_an_unlinked_payflow_duplicate_by_full_net_cost(batch_api):
+    draft = {
+        "action": "check",
+        "date": "2026-11-02",
+        "amount": "-10.00",
+        "description": "Synthetic charge",
+        "payflow_role": "expense",
+        "payflow_gross_amount": "19.00",
+        "payflow_full_net_amount": "11.00",
+    }
+    payload = {
+        "id": str(uuid4()),
+        "account_id": batch_api.account(),
+        "transactions": [draft],
+        "dry_run": False,
+    }
+    assert batch_api.post(payload).status_code == 200
+    draft["amount"] = "-8.00"
+    payload["id"] = str(uuid4())
+    duplicate = batch_api.post(payload)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["code"] == "possible_duplicate"
+    assert database_counts() == (1, 0, 0, 1)
 
 
 def test_should_log_only_database_error_metadata_when_a_batch_is_unavailable(

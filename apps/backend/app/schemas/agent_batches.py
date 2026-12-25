@@ -14,6 +14,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.transactions import TransactionRead
+
 _MONEY_PATTERN = r"^-?(?:0|[1-9][0-9]{0,9})\.[0-9]{2}$"
 _DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 _NO_NULL = r"^[^\x00]*$"
@@ -96,6 +98,24 @@ class NewMovement(BatchInput):
     transfer_transaction_id: UUID | None = None
     notes: str | None = Field(default=None, max_length=4000, pattern=_NO_NULL)
     adjustment: Adjustment | None = None
+    # Keep batches recorded before Payflow support comparable with their original hashes.
+    payflow_role: Literal["expense", "settlement"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    payflow_gross_amount: Money | None = Field(default=None, exclude_if=lambda value: value is None)
+    payflow_full_net_amount: Money | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_payflow_transfer(self) -> "NewMovement":
+        if (self.transfer_account_id is not None or self.transfer_transaction_id is not None) and (
+            self.payflow_role is not None
+            or self.payflow_gross_amount is not None
+            or self.payflow_full_net_amount is not None
+        ):
+            raise ValueError("A Payflow movement cannot also be a transfer")
+        return self
 
 
 class LinkMovement(BatchInput):
@@ -109,8 +129,9 @@ class AttachMovement(BatchInput):
     action: Literal["attach"]
     transaction_id: UUID
     amount: Money
-    line_refs: list[LineRef] = Field(min_length=1, max_length=500)
+    line_refs: list[LineRef] = Field(default_factory=list, max_length=500)
     adjustment: Adjustment | None = None
+    previous_amount: Money | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 Movement = Annotated[NewMovement | LinkMovement | AttachMovement, Field(discriminator="action")]
@@ -201,6 +222,7 @@ class BatchSummary(BaseModel):
     expenses: Decimal = Decimal("0.00")
     adjustment_effect: Decimal = Decimal("0.00")
     adjustments: list[AdjustmentResult] = Field(default_factory=list)
+    payflow_movements: list[TransactionRead] = Field(default_factory=list)
     budgets: list[BudgetResult] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     reconciliation: Reconciliation | None = None
