@@ -167,7 +167,7 @@ def test_should_keep_payflow_rows_and_login_when_upgrading_a_running_postgres_da
     with pytest.raises(IntegrityError, match="payflow_state"), postgres_engine.begin() as conn:
         conn.execute(untagged_amounts)
     with postgres_engine.connect() as conn:
-        assert MigrationContext.configure(conn).get_current_heads() == ("893e654a2e8b",)
+        assert MigrationContext.configure(conn).get_current_heads() == ("ab72c194e603",)
     fk = next(
         fk
         for fk in sa.inspect(postgres_engine).get_foreign_keys("transactions")
@@ -671,7 +671,8 @@ sys.exit(f"Unexpected Compose invocation: {args}")
 def test_should_guard_the_documented_rollback_when_started_from_a_fresh_shell(
     postgres_engine, run_documented_rollback, tmp_path, state
 ):
-    target = PAYFLOW if state == "payflow" else "head"
+    # Exercise the exact revision supported by docs/upgrade-payflow.md.
+    target = PAYFLOW if state == "payflow" else "893e654a2e8b"
     command.upgrade(Config("alembic.ini"), target)
     if state == "head_with_data":
         with Session(postgres_engine) as db:
@@ -720,7 +721,7 @@ def test_should_keep_a_cookie_revoked_when_reinstalling_after_rollback_with_a_ne
     postgres_engine, run_documented_rollback, tmp_path, monkeypatch
 ):
     config = Config("alembic.ini")
-    command.upgrade(config, "head")
+    command.upgrade(config, "893e654a2e8b")
     monkeypatch.setattr(settings, "session_secret_key", "synthetic-old-session-key" * 4)
     password = "Synthetic login phrase 57"
     email = "rollback@example.com"
@@ -754,3 +755,49 @@ def test_should_keep_a_cookie_revoked_when_reinstalling_after_rollback_with_a_ne
             == 200
         )
         assert client.get("/api/v1/auth/me").status_code == 200
+
+
+def test_upgrade_preserves_postgres_budget_ids_and_leaves_future_years_empty(postgres_engine):
+    config = Config("alembic.ini")
+    command.upgrade(config, "893e654a2e8b")
+    metadata = sa.MetaData()
+    metadata.reflect(postgres_engine, only=["users", "categories", "budgets"])
+    owner, category, original = uuid4(), uuid4(), uuid4()
+    with postgres_engine.begin() as conn:
+        conn.execute(
+            metadata.tables["users"]
+            .insert()
+            .values(
+                id=owner,
+                name="Synthetic owner",
+                email="budget@example.org",
+                auth_provider_user_id=str(owner),
+            )
+        )
+        conn.execute(
+            metadata.tables["categories"]
+            .insert()
+            .values(id=category, user_id=owner, name="Travel", type="expense")
+        )
+        conn.execute(
+            metadata.tables["budgets"]
+            .insert()
+            .values(
+                id=original,
+                user_id=owner,
+                category_id=category,
+                period_type="annual",
+                currency="EUR",
+                amount=900,
+                position=2,
+            )
+        )
+
+    command.upgrade(config, "head")
+    budgets = sa.Table("budgets", sa.MetaData(), autoload_with=postgres_engine)
+    with postgres_engine.connect() as conn:
+        rows = conn.execute(sa.select(budgets).order_by(budgets.c.year)).all()
+        assert [row.year for row in rows] == list(range(2000, 2027))
+        assert rows[-1].id == original
+        assert all(row.amount == 900 and row.position == 2 for row in rows)
+    command.check(config)

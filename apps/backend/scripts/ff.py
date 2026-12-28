@@ -143,6 +143,13 @@ def execute(api: FinanceClient, args: argparse.Namespace) -> Any:
         case "batch":
             return api.request("GET", f"agent-batches/{args.id}")
         case "undo":
+            batch = api.request("GET", f"agent-batches/{args.id}")
+            for warning in batch["summary"]["warnings"]:
+                print(
+                    json.dumps(warning, ensure_ascii=False).replace(api.token, "[redacted]"),
+                    file=sys.stderr,
+                    flush=True,
+                )
             return api.request(
                 "POST",
                 f"agent-batches/{args.id}/undo",

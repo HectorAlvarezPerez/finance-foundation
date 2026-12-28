@@ -51,3 +51,24 @@ def test_should_refuse_to_read_the_token_when_the_file_is_shared(tmp_path):
 def test_should_reject_unsafe_urls_when_the_transport_is_not_allowed(base_url):
     with pytest.raises(ff.FFError):
         ff.api_url(base_url)
+
+
+@pytest.mark.parametrize("flags", [[], ["--commit"]])
+def test_undo_prints_batch_warnings_before_posting(capsys, flags):
+    batch_id = "00000000-0000-4000-8000-000000000001"
+
+    def respond(request):
+        if request.method == "GET":
+            assert request.url.path == f"/agent-batches/{batch_id}"
+            return httpx.Response(200, json={"summary": {"warnings": ["Solo 2026 synthetic"]}})
+        assert request.url.path == f"/agent-batches/{batch_id}/undo"
+        output = capsys.readouterr()
+        assert "Solo 2026 [redacted]" in output.err
+        assert not output.out
+        return httpx.Response(200, json={"removed_budgets": 1})
+
+    with httpx.Client(
+        base_url="https://example.org", transport=httpx.MockTransport(respond)
+    ) as client:
+        args = ff.make_parser().parse_args(["undo", batch_id, *flags])
+        assert ff.execute(ff.FinanceClient(client, "synthetic"), args) == {"removed_budgets": 1}

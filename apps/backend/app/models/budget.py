@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    CheckConstraint,
     Enum,
     ForeignKey,
     Integer,
@@ -29,12 +30,15 @@ class Budget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint(
             "user_id",
+            "year",
             "category_id",
             "period_type",
-            name="uq_budgets_user_category_period",
+            name="uq_budgets_user_year_category_period",
         ),
+        CheckConstraint("year BETWEEN 2000 AND 2100", name="year_range"),
     )
 
+    year: Mapped[int] = mapped_column(Integer, nullable=False, default=2026)
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
         ForeignKey("users.id", ondelete="CASCADE"),
