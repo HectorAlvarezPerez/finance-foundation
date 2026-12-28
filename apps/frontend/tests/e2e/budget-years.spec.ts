@@ -76,6 +76,8 @@ const NO_ANSWER = 0;
 /** In-memory budgets API with synthetic data. Transactions stay read-only on purpose. */
 class FakeBudgetsApi {
   readonly writes: Write[] = [];
+  /** Target year of every copy preview requested, in order. */
+  readonly previews: unknown[] = [];
   readonly unexpected: string[] = [];
   private readonly held = new Map<string, Promise<void>>();
   /** Requests answered with a failure, in order. */
@@ -138,6 +140,7 @@ class FakeBudgetsApi {
     if (method !== "GET" && !isPreview) {
       this.writes.push({ method, path, year, body });
     }
+    if (isPreview) this.previews.push(body?.year);
 
     await this.held.get(key);
     const pending = this.changes.get(key);
@@ -1232,6 +1235,35 @@ test.describe("copying budgets from the previous year", () => {
     await expect(budgetCard(page, "Viajes")).toBeVisible();
     await expect(page.getByText("1500,00 €").first()).toBeVisible();
     expect(api.writes.map((write) => write.body)).toEqual([{ year: 2027, dry_run: false }]);
+  });
+
+  test("should ask for one preview per opening and ignore the answer to a closed one", async ({ page }) => {
+    const api = new FakeBudgetsApi([...source]);
+    await openBudgets(page, api, 2027);
+    const trigger = page.getByRole("button", { name: "Copiar de 2026" });
+    const status = copyDialog(page).getByRole("status");
+    const confirm = copyDialog(page).getByRole("button", { name: /^Copiar \d/ });
+
+    const answerClosed = api.hold("preview");
+    await trigger.click();
+    await expect.poll(() => api.previews).toEqual([2027]);
+    await page.keyboard.press("Escape");
+    await expect(copyDialog(page)).toHaveCount(0);
+
+    const answerOpen = api.hold("preview");
+    await trigger.click();
+    await expect.poll(() => api.previews).toEqual([2027, 2027]);
+    const lateAnswer = page.waitForResponse("**/budgets/copy-previous");
+    answerClosed();
+    await (await lateAnswer).finished();
+    await expect(status).toHaveText("Cargando los presupuestos de 2026…");
+    await expect(confirm).toHaveCount(0);
+
+    answerOpen();
+    await expect(status).toHaveText("3 presupuestos para copiar a 2027.");
+    await expect(confirm).toBeEnabled();
+    expect(api.previews).toEqual([2027, 2027]);
+    expect(api.writes).toEqual([]);
   });
 
   test("should let the user retry a failed preview and a failed copy", async ({ page }) => {
