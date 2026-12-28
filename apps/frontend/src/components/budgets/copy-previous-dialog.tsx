@@ -19,6 +19,8 @@ type CopyState =
   | { step: "ready"; preview: BudgetCopyResponse; error: string | null }
   | { step: "copying"; preview: BudgetCopyResponse };
 
+type PreviewRequest = { year: number; attempt: number; response: Promise<BudgetCopyResponse> };
+
 export function CopyPreviousDialog({
   year,
   categoryMap,
@@ -33,12 +35,21 @@ export function CopyPreviousDialog({
   const [state, setState] = useState<CopyState>({ step: "loading" });
   const [attempt, setAttempt] = useState(0);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const previewRequestRef = useRef<PreviewRequest | null>(null);
   const sourceYear = year - 1;
 
   useEffect(() => {
     let isCurrent = true;
+    let request = previewRequestRef.current;
 
-    previewCopyPrevious(year).then(
+    // React can run an effect again without a new opening or retry (StrictMode does on
+    // mount): the request already sent is reused instead of sending another one.
+    if (!request || request.year !== year || request.attempt !== attempt) {
+      request = { year, attempt, response: previewCopyPrevious(year) };
+      previewRequestRef.current = request;
+    }
+
+    request.response.then(
       (preview) => {
         if (isCurrent) setState({ step: "ready", preview, error: null });
       },
