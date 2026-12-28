@@ -939,6 +939,92 @@
         "title": "BudgetBatchDeleteResponse",
         "type": "object"
       },
+      "BudgetCopyItem": {
+        "properties": {
+          "amount": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "category_id": {
+            "format": "uuid",
+            "title": "Category Id",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "period_type": {
+            "$ref": "#/components/schemas/BudgetPeriodType"
+          },
+          "status": {
+            "enum": [
+              "copy",
+              "skip"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category_id",
+          "period_type",
+          "currency",
+          "amount",
+          "status"
+        ],
+        "title": "BudgetCopyItem",
+        "type": "object"
+      },
+      "BudgetCopyRequest": {
+        "properties": {
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "dry_run"
+        ],
+        "title": "BudgetCopyRequest",
+        "type": "object"
+      },
+      "BudgetCopyResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetCopyItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "source_year": {
+            "title": "Source Year",
+            "type": "integer"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "source_year",
+          "items"
+        ],
+        "title": "BudgetCopyResponse",
+        "type": "object"
+      },
       "BudgetCreate": {
         "properties": {
           "amount": {
@@ -967,6 +1053,12 @@
           "period_type": {
             "$ref": "#/components/schemas/BudgetPeriodType",
             "default": "monthly"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
           }
         },
         "required": [
@@ -1053,9 +1145,16 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
           }
         },
         "required": [
+          "year",
           "id",
           "category_id",
           "period_type",
@@ -1250,6 +1349,12 @@
                 "type": "null"
               }
             ]
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
           }
         },
         "title": "BudgetUpdate",
@@ -4984,6 +5089,18 @@
         "parameters": [
           {
             "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "default": 2026,
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -5199,6 +5316,18 @@
         "operationId": "batch_delete_budgets_api_v1_budgets_batch_delete_post",
         "parameters": [
           {
+            "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "default": 2026,
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "X-User-Id",
             "required": false,
@@ -5269,10 +5398,97 @@
         ]
       }
     },
+    "/api/v1/budgets/copy-previous": {
+      "post": {
+        "operationId": "copy_previous_api_v1_budgets_copy_previous_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-User-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-User-Id"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "finance_foundation_session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Finance Foundation Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetCopyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Copy Previous",
+        "tags": [
+          "budgets"
+        ]
+      }
+    },
     "/api/v1/budgets/reorder": {
       "post": {
         "operationId": "reorder_budgets_api_v1_budgets_reorder_post",
         "parameters": [
+          {
+            "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "default": 2026,
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
           {
             "in": "header",
             "name": "X-User-Id",
@@ -5420,6 +5636,18 @@
             }
           },
           {
+            "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "default": 2026,
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
             "in": "header",
             "name": "X-User-Id",
             "required": false,
@@ -5483,6 +5711,18 @@
               "format": "uuid",
               "title": "Budget Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "default": 2026,
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Year",
+              "type": "integer"
             }
           },
           {

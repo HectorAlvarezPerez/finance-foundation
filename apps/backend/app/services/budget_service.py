@@ -12,7 +12,11 @@ from app.models.enums import BudgetPeriodType, CategoryType
 from app.models.transaction import Transaction
 from app.repositories.budget_repository import BudgetRepository
 from app.repositories.category_repository import CategoryRepository
+from app.repositories.user_repository import UserRepository
 from app.schemas.budgets import (
+    BudgetCopyItem,
+    BudgetCopyRequest,
+    BudgetCopyResponse,
     BudgetCreate,
     BudgetListResponse,
     BudgetRead,
@@ -32,11 +36,13 @@ class BudgetService:
         self.repository = repository
         self.category_repository = category_repository
         self.db = db
+        self.users = UserRepository(db)
 
     def list_budgets(
         self,
         *,
         user_id: uuid.UUID,
+        year: int,
         limit: int,
         offset: int,
         period_type: BudgetPeriodType | None = None,
@@ -46,6 +52,7 @@ class BudgetService:
     ) -> BudgetListResponse:
         items, total = self.repository.list_for_user(
             user_id=user_id,
+            year=year,
             limit=limit,
             offset=offset,
             period_type=period_type,
@@ -59,6 +66,41 @@ class BudgetService:
             limit=limit,
             offset=offset,
         )
+
+    def copy_previous(
+        self, *, user_id: uuid.UUID, payload: BudgetCopyRequest
+    ) -> BudgetCopyResponse:
+        if not payload.dry_run:
+            self.users.lock_for_write(user_id=user_id)
+        year = payload.year
+        source = self.repository.list_all_for_user(user_id=user_id, year=year - 1)
+        destination = self.repository.list_all_for_user(user_id=user_id, year=year)
+        # Decide per category before inserting either period.
+        defined = {row.category_id for row in destination}
+        position = max((row.position for row in destination), default=-1) + 1
+        items = []
+        for row in source:
+            item = BudgetCopyItem(
+                category_id=row.category_id,
+                period_type=row.period_type,
+                amount=row.amount,
+                currency=row.currency,
+                status="skip" if row.category_id in defined else "copy",
+            )
+            items.append(item)
+            if item.status == "copy" and not payload.dry_run:
+                self.db.add(
+                    Budget(
+                        user_id=user_id,
+                        year=year,
+                        position=position,
+                        **item.model_dump(exclude={"status"}),
+                    )
+                )
+                position += 1
+        if not payload.dry_run:
+            self.db.commit()
+        return BudgetCopyResponse(year=year, source_year=year - 1, items=items)
 
     def get_spend(self, *, user_id: uuid.UUID, year: int) -> BudgetSpendResponse:
         """Aggregate expense spend per category per month for one year.
@@ -95,22 +137,22 @@ class BudgetService:
             spent = -total_decimal
             if spent <= 0:
                 continue
-            items.append(
-                BudgetSpendItem(category_id=category_id, month=int(month), spent=spent)
-            )
+            items.append(BudgetSpendItem(category_id=category_id, month=int(month), spent=spent))
 
         items.sort(key=lambda item: (str(item.category_id), item.month))
         return BudgetSpendResponse(year=year, items=items)
 
-    def get_budget(self, *, user_id: uuid.UUID, budget_id: uuid.UUID) -> Budget:
-        budget = self.repository.get_for_user(user_id=user_id, budget_id=budget_id)
+    def get_budget(self, *, user_id: uuid.UUID, year: int, budget_id: uuid.UUID) -> Budget:
+        budget = self.repository.get_for_user(user_id=user_id, year=year, budget_id=budget_id)
         if budget is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Budget not found")
         return budget
 
     def create_budget(self, *, user_id: uuid.UUID, payload: BudgetCreate) -> Budget:
+        self.users.lock_for_write(user_id=user_id)
         self._require_category(user_id=user_id, category_id=payload.category_id)
         duplicate = self.repository.find_existing(
+            year=payload.year,
             user_id=user_id,
             category_id=payload.category_id,
             period_type=payload.period_type,
@@ -131,8 +173,9 @@ class BudgetService:
         budget_id: uuid.UUID,
         payload: BudgetUpdate,
     ) -> Budget:
-        budget = self.get_budget(user_id=user_id, budget_id=budget_id)
-        updates = payload.model_dump(exclude_unset=True)
+        self.users.lock_for_write(user_id=user_id)
+        budget = self.get_budget(year=payload.year, user_id=user_id, budget_id=budget_id)
+        updates = payload.model_dump(exclude_unset=True, exclude={"year"})
         if not updates:
             return budget
 
@@ -142,6 +185,7 @@ class BudgetService:
         self._require_category(user_id=user_id, category_id=category_id)
 
         duplicate = self.repository.find_existing(
+            year=payload.year,
             user_id=user_id,
             category_id=category_id,
             period_type=period_type,
@@ -156,28 +200,36 @@ class BudgetService:
         self.db.commit()
         return budget
 
-    def delete_budget(self, *, user_id: uuid.UUID, budget_id: uuid.UUID) -> None:
-        budget = self.get_budget(user_id=user_id, budget_id=budget_id)
+    def delete_budget(self, *, user_id: uuid.UUID, year: int, budget_id: uuid.UUID) -> None:
+        self.users.lock_for_write(user_id=user_id)
+        budget = self.get_budget(user_id=user_id, year=year, budget_id=budget_id)
         self.repository.delete(budget)
         self.db.commit()
 
-    def delete_budgets(self, *, user_id: uuid.UUID, budget_ids: list[uuid.UUID]) -> int:
+    def delete_budgets(self, *, user_id: uuid.UUID, year: int, budget_ids: list[uuid.UUID]) -> int:
+        self.users.lock_for_write(user_id=user_id)
         deleted_count = self.repository.delete_many_for_user(
             user_id=user_id,
+            year=year,
             budget_ids=budget_ids,
         )
         self.db.commit()
         return deleted_count
 
-    def reorder_budgets(self, *, user_id: uuid.UUID, budget_ids: list[uuid.UUID]) -> None:
-        owned = {budget.id for budget in self.repository.list_all_for_user(user_id=user_id)}
+    def reorder_budgets(
+        self, *, user_id: uuid.UUID, year: int, budget_ids: list[uuid.UUID]
+    ) -> None:
+        self.users.lock_for_write(user_id=user_id)
+        owned = {
+            budget.id for budget in self.repository.list_all_for_user(user_id=user_id, year=year)
+        }
         unknown = [budget_id for budget_id in budget_ids if budget_id not in owned]
         if unknown:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="One or more budgets do not exist for the current user",
             )
-        self.repository.set_positions(user_id=user_id, ordered_ids=budget_ids)
+        self.repository.set_positions(user_id=user_id, year=year, ordered_ids=budget_ids)
         self.db.commit()
 
     def _require_category(self, *, user_id: uuid.UUID, category_id: uuid.UUID) -> None:

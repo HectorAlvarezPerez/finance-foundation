@@ -24,7 +24,7 @@ class BudgetRepository:
         self,
         *,
         user_id: uuid.UUID,
-        year: int = 2026,
+        year: int,
         limit: int,
         offset: int,
         period_type: BudgetPeriodType | None = None,
@@ -59,9 +59,7 @@ class BudgetRepository:
         total = self.db.scalar(count_statement) or 0
         return items, total
 
-    def get_for_user(
-        self, *, user_id: uuid.UUID, year: int = 2026, budget_id: uuid.UUID
-    ) -> Budget | None:
+    def get_for_user(self, *, user_id: uuid.UUID, year: int, budget_id: uuid.UUID) -> Budget | None:
         statement = select(Budget).where(
             Budget.user_id == user_id, Budget.year == year, Budget.id == budget_id
         )
@@ -71,7 +69,7 @@ class BudgetRepository:
         self,
         *,
         user_id: uuid.UUID,
-        year: int = 2026,
+        year: int,
         period_type: BudgetPeriodType | None = None,
         category_id: uuid.UUID | None = None,
         sort_by: str = "position",
@@ -97,7 +95,7 @@ class BudgetRepository:
         self,
         *,
         user_id: uuid.UUID,
-        year: int = 2026,
+        year: int,
         category_id: uuid.UUID,
         period_type: BudgetPeriodType,
     ) -> Budget | None:
@@ -130,7 +128,7 @@ class BudgetRepository:
         self.db.flush()
 
     def delete_many_for_user(
-        self, *, user_id: uuid.UUID, year: int = 2026, budget_ids: list[uuid.UUID]
+        self, *, user_id: uuid.UUID, year: int, budget_ids: list[uuid.UUID]
     ) -> int:
         if not budget_ids:
             return 0
@@ -150,9 +148,7 @@ class BudgetRepository:
         self.db.flush()
         return count
 
-    def set_positions(
-        self, *, user_id: uuid.UUID, year: int = 2026, ordered_ids: list[uuid.UUID]
-    ) -> None:
+    def set_positions(self, *, user_id: uuid.UUID, year: int, ordered_ids: list[uuid.UUID]) -> None:
         for index, budget_id in enumerate(ordered_ids):
             self.db.execute(
                 sa_update(Budget)

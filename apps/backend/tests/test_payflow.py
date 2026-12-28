@@ -300,6 +300,7 @@ def test_should_use_personal_amounts_for_totals_when_payflow_metrics_are_present
         "/api/v1/budgets",
         headers=headers,
         json={
+            "year": 2025,
             "category_id": expense_category_id,
             "period_type": "annual",
             "currency": "EUR",
