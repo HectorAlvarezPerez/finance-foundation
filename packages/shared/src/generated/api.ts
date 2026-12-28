@@ -1143,6 +1143,11 @@ export interface components {
             previous_amount: string | null;
             /** Previous Currency */
             previous_currency: string | null;
+            /**
+             * Year
+             * @default 2026
+             */
+            year: number;
         };
         /** BudgetSpendItem */
         BudgetSpendItem: {
@@ -1192,6 +1197,8 @@ export interface components {
              * @enum {string}
              */
             period_type: "monthly" | "annual";
+            /** Year */
+            year?: number;
         };
         /** CategorizationRuleCreate */
         CategorizationRuleCreate: {

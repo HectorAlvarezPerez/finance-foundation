@@ -47,6 +47,11 @@ def undo_batch(
             )
             .with_for_update()
         )
+        if isinstance(row, Budget):
+            # Legacy snapshots identify the original row, retained in 2026.
+            after = {"year": 2026, **after}
+            if row.year != after["year"]:
+                raise HTTPException(409, "Budget year differs from the original batch")
         matches = row is not None and _matches_snapshot(row, after)
         reverses_payflow_write = (
             after.get("payflow_role") is not None and change.get("action") != "link"

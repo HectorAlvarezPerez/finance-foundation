@@ -10,10 +10,13 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
+from app.schemas.budgets import BudgetYear
 from app.schemas.transactions import TransactionRead
 
 _MONEY_PATTERN = r"^-?(?:0|[1-9][0-9]{0,9})\.[0-9]{2}$"
@@ -138,10 +141,19 @@ Movement = Annotated[NewMovement | LinkMovement | AttachMovement, Field(discrimi
 
 
 class BudgetUpsert(BatchInput):
+    year: BudgetYear = Field(default_factory=lambda: 2026)
     category_id: UUID
     period_type: Literal["monthly", "annual"] = "monthly"
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     amount: Annotated[Money, Field(gt=0)]
+
+    @model_serializer(mode="wrap", when_used="json")
+    def serialize_budget(self, handler: SerializerFunctionWrapHandler):
+        # Preserve the original batch digest only for rows sent without a year.
+        data = handler(self)
+        if "year" not in self.model_fields_set:
+            data.pop("year", None)
+        return data
 
 
 class AgentBatchRequest(BatchInput):
@@ -200,6 +212,8 @@ class AdjustmentResult(BaseModel):
 
 
 class BudgetResult(BaseModel):
+    # Summaries stored before the migration refer to the original 2026 row.
+    year: BudgetYear = 2026
     id: UUID
     category_id: UUID
     period_type: Literal["monthly", "annual"]

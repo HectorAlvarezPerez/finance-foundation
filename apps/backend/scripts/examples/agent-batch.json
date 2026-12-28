@@ -61,6 +61,6 @@
     {"ref": "l5", "reason": "Abono ya contabilizado fuera de este lote"}
   ],
   "budgets": [
-    {"category_id": "30000000-0000-4000-8000-000000000001", "period_type": "monthly", "currency": "EUR", "amount": "180.00"}
+    {"category_id": "30000000-0000-4000-8000-000000000001", "year": 2026, "period_type": "monthly", "currency": "EUR", "amount": "180.00"}
   ]
 }

@@ -88,7 +88,7 @@ def test_should_read_allowed_resources_when_using_a_read_token(client, agent_hea
     for path in sorted(READ_PATHS):
         if "{" in path:
             continue
-        params = {"year": 2026} if path.endswith("/spend") else {}
+        params = {"year": 2026} if path.endswith(("/budgets", "/spend")) else {}
         response = client.get(path, headers=headers, params=params)
         assert response.status_code == 200, (path, response.text)
     with TestingSessionLocal() as db:
