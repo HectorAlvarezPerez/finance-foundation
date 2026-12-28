@@ -1,9 +1,12 @@
 "use client";
 
-import { FormEvent, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { GripVertical, MoreVertical, Pencil, PiggyBank, Plus, Receipt, Trash2 } from "lucide-react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import useSWR, { SWRConfig, useSWRConfig } from "swr";
+import { Copy, GripVertical, MoreVertical, Pencil, PiggyBank, Plus, Receipt, Trash2 } from "lucide-react";
 
 import { AmountValue } from "@/components/amount-value";
+import { useAuth } from "@/components/auth-provider";
+import { CopyPreviousDialog } from "@/components/budgets/copy-previous-dialog";
 import { CategoryBadge } from "@/components/category-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/empty-state";
@@ -15,12 +18,20 @@ import { PaginationControls } from "@/components/ui/pagination-controls";
 import { useToast } from "@/components/ui/toast";
 import { useSettings } from "@/components/settings-provider";
 import { apiRequest } from "@/lib/api";
+import {
+  budgetSpendPath,
+  budgetsPath,
+  formatBudgetCount,
+  MIN_BUDGET_YEAR,
+  type BudgetCopyResponse,
+} from "@/lib/budgets";
+import { categoriesPath } from "@/lib/categories";
 import { formatDate, formatMonthLabel, formatMonthName } from "@/lib/format";
+import { fetchAllPages, fetchStablePages } from "@/lib/pagination";
 import type {
   Budget,
   BudgetBatchDeleteResponse,
   Category,
-  PaginatedResponse,
   Transaction,
 } from "@/lib/types";
 
@@ -66,6 +77,17 @@ type BudgetFormState = {
   amount: string;
 };
 
+/** An edit in progress. `original` holds the values the user started from. */
+type BudgetEdit = {
+  budgetId: string;
+  year: number;
+  label: string;
+  original: BudgetFormState;
+};
+
+/** An edit interrupted by a failed reload, kept until it is saved or discarded. */
+type BudgetDraft = BudgetEdit & { form: BudgetFormState };
+
 type BudgetCard = {
   id: string;
   category_id: string;
@@ -82,26 +104,92 @@ type BudgetCard = {
   category?: Category;
 };
 
+type Breakdown = {
+  budget: BudgetCard;
+  periodLabel: string;
+  path: string;
+};
+
+const NO_BUDGETS: Budget[] = [];
+const NO_CATEGORIES: Category[] = [];
+const NO_SPEND: BudgetSpendItem[] = [];
+const NO_TRANSACTIONS: Transaction[] = [];
+
+// Each year has its own cache entry, so a slow response for one year can never
+// be shown under another. The cache lives only while the page is mounted.
+const SWR_OPTIONS = {
+  provider: () => new Map(),
+  shouldRetryOnError: false,
+};
+
 const MONTH_OPTIONS = Array.from({ length: 12 }, (_, index) => ({
   value: String(index + 1),
   label: formatMonthName(index + 1),
 }));
+
+/** Failures of these reads are shown where the data goes, next to a retry. */
+function readList<T extends { id: string }>(path: string): Promise<T[]> {
+  return fetchStablePages<T>(path, { handlesFatalErrors: true });
+}
+
+function readTransactions(path: string): Promise<Transaction[]> {
+  return fetchAllPages<Transaction>(path, { handlesFatalErrors: true });
+}
+
+function readSpend(path: string): Promise<BudgetSpendResponse> {
+  return apiRequest<BudgetSpendResponse>(path, { handlesFatalErrors: true });
+}
+
+function toFormState(budget: BudgetFormState): BudgetFormState {
+  return {
+    category_id: budget.category_id,
+    period_type: budget.period_type,
+    currency: budget.currency,
+    amount: String(budget.amount),
+  };
+}
+
+function hasSameValues(left: BudgetFormState, right: BudgetFormState): boolean {
+  return (
+    left.category_id === right.category_id &&
+    left.period_type === right.period_type &&
+    left.currency === right.currency &&
+    // The API may write the same amount differently, such as 200 and 200.00.
+    (left.amount === right.amount || Number(left.amount) === Number(right.amount))
+  );
+}
 
 function getBudgetPeriodLabel(budget: Pick<Budget, "period_type">): string {
   return budget.period_type === "annual" ? "Anual (todo el año)" : "Mensual (cada mes)";
 }
 
 export default function BudgetsPage() {
+  const { user } = useAuth();
+
+  return (
+    // Data and drafts belong to one user: another one starts from scratch.
+    <SWRConfig key={user?.id} value={SWR_OPTIONS}>
+      <BudgetsContent />
+    </SWRConfig>
+  );
+}
+
+function BudgetsContent() {
   const { toast } = useToast();
+  const { cache, mutate } = useSWRConfig();
   const { settings } = useSettings();
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
-  const [budgets, setBudgets] = useState<Budget[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [spendItems, setSpendItems] = useState<BudgetSpendItem[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [selectedYear, setSelectedYear] = useState(String(currentYear));
+  const nextYear = currentYear + 1;
+  // Newest first: next and current year stay at the top of the full history.
+  const yearOptions = Array.from({ length: nextYear - MIN_BUDGET_YEAR + 1 }, (_, index) => nextYear - index);
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  // Last confirmed write of each year whose budgets have not been read again yet.
+  const [unreadSaves, setUnreadSaves] = useState<Record<number, string | undefined>>({});
+  const [isCopyDialogOpen, setIsCopyDialogOpen] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(String(currentMonth));
   const [periodFilter, setPeriodFilter] = useState<"all" | "monthly" | "annual">("all");
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -109,12 +197,11 @@ export default function BudgetsPage() {
   const [pageSize, setPageSize] = useState<PageSize>(10);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
-  const [breakdownBudget, setBreakdownBudget] = useState<BudgetCard | null>(null);
-  const [breakdownTransactions, setBreakdownTransactions] = useState<Transaction[]>([]);
-  const [isBreakdownLoading, setIsBreakdownLoading] = useState(false);
+  const [breakdown, setBreakdown] = useState<Breakdown | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<BudgetEdit | null>(null);
+  const [drafts, setDrafts] = useState<BudgetDraft[]>([]);
   const [page, setPage] = useState(1);
   const [confirmDelete, setConfirmDelete] = useState<{ open: boolean; budgetId: string | null; label: string }>({
     open: false,
@@ -127,10 +214,38 @@ export default function BudgetsPage() {
     currency: settings?.default_currency || "EUR",
     amount: "",
   });
+
+  const alertRef = useRef<HTMLDivElement>(null);
+  const listTitleRef = useRef<HTMLDivElement>(null);
+  const resumeDraftRef = useRef<HTMLButtonElement>(null);
+  const breakdownRef = useRef<HTMLDivElement>(null);
+  // Set by the actions that remove the button they were started from.
+  const restoresFocusRef = useRef(false);
+
+  const budgetsQuery = useSWR(budgetsPath(selectedYear), readList<Budget>, {
+    onSuccess: () => setUnreadSaves((current) => ({ ...current, [selectedYear]: undefined })),
+  });
+  const spendQuery = useSWR(budgetSpendPath(selectedYear), readSpend);
+  const categoriesQuery = useSWR(categoriesPath("expense"), readList<Category>);
+  const breakdownQuery = useSWR(breakdown?.path ?? null, readTransactions);
+
+  const budgets = budgetsQuery.data ?? NO_BUDGETS;
+  const spendItems = spendQuery.data?.items ?? NO_SPEND;
+  const categories = categoriesQuery.data ?? NO_CATEGORIES;
+  const breakdownTransactions = (breakdownQuery.data ?? NO_TRANSACTIONS).filter(
+    (transaction) => Number(transaction.amount) < 0,
+  );
+  const loadError: unknown = budgetsQuery.error ?? spendQuery.error ?? categoriesQuery.error;
+  // SWR keeps the previous data when a reload fails, and that data may be outdated.
+  const isReady = Boolean(!loadError && budgetsQuery.data && spendQuery.data && categoriesQuery.data);
+  const isLoading = !isReady && !loadError;
+
   const categoryMap = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
     [categories],
   );
+  // Undefined while the year cannot be read, and when the budget is no longer in it.
+  const editedBudget = editing && isReady ? budgets.find((budget) => budget.id === editing.budgetId) : undefined;
 
   useEffect(() => {
     const stored = window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY);
@@ -141,32 +256,90 @@ export default function BudgetsPage() {
     }
   }, []);
 
-  async function loadAll(year: string) {
-    try {
-      const [budgetsResponse, categoriesResponse, spendResponse] = await Promise.all([
-        apiRequest<PaginatedResponse<Budget>>("/budgets?limit=100&sort_by=position&sort_order=asc"),
-        apiRequest<PaginatedResponse<Category>>("/categories?limit=100&category_type=expense&sort_by=name&sort_order=asc"),
-        apiRequest<BudgetSpendResponse>(`/budgets/spend?year=${year}`),
-      ]);
-
-      setBudgets(budgetsResponse.items);
-      setCategories(categoriesResponse.items);
-      setSpendItems(spendResponse.items);
-      setError(null);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "No se pudieron cargar los presupuestos");
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  const loadBudgetsOnYear = useEffectEvent(async () => {
-    await loadAll(selectedYear);
-  });
+  useEffect(() => {
+    if (!loadError) return;
+    // All of these were opened or chosen from amounts that are no longer reliable.
+    setSelectedIds(new Set());
+    setConfirmBatchDelete(false);
+    setConfirmDelete({ open: false, budgetId: null, label: "" });
+    setBreakdown(null);
+    setDraggingId(null);
+  }, [loadError]);
 
   useEffect(() => {
-    void loadBudgetsOnYear();
-  }, [selectedYear]);
+    // An edit being saved stays open until its result is known.
+    if (!loadError || !editing || isSubmitting) return;
+    setDrafts((current) => {
+      const others = current.filter((draft) => draft.budgetId !== editing.budgetId);
+      return hasSameValues(form, editing.original) ? others : [...others, { ...editing, form }];
+    });
+    setIsDialogOpen(false);
+    setEditing(null);
+    if (formError) {
+      setActionError(`No se pudo actualizar el presupuesto de ${editing.year}: ${formError}`);
+    }
+  }, [loadError, editing, form, isSubmitting, formError]);
+
+  // When the focused element disappears the browser leaves focus on the body.
+  useEffect(() => {
+    if (isDialogOpen) return;
+    const isFocusLost = document.activeElement === document.body;
+    if (loadError) {
+      if (isFocusLost) alertRef.current?.focus();
+      return;
+    }
+    if (!isReady) return;
+    if (isFocusLost && restoresFocusRef.current) {
+      (resumeDraftRef.current ?? listTitleRef.current)?.focus();
+    }
+    restoresFocusRef.current = false;
+  }, [loadError, isReady, isDialogOpen, drafts, confirmDelete.open, confirmBatchDelete, breakdown]);
+
+  /**
+   * After a confirmed write: shows its result at once and reads the year again.
+   * `applySave` returns undefined when the new list can only come from the API.
+   */
+  function reloadAfterSave(
+    year: number,
+    savedMessage: string,
+    applySave: (current: Budget[]) => Budget[] | undefined,
+  ) {
+    const path = budgetsPath(year);
+    // Writing to the cache clears its error, which must not bring back unreliable data.
+    const isReliable = !cache.get(path)?.error;
+    setUnreadSaves((current) => ({ ...current, [year]: savedMessage }));
+    void mutate<Budget[]>(path, (current) => (current && isReliable ? applySave(current) : undefined));
+  }
+
+  function handleReload() {
+    restoresFocusRef.current = true;
+    void Promise.all([budgetsQuery.mutate(), spendQuery.mutate(), categoriesQuery.mutate()]);
+  }
+
+  function handleYearChange(year: number) {
+    restoresFocusRef.current = false;
+    setSelectedYear(year);
+    // Selection and category filter refer to budgets of the year being left.
+    setSelectedIds(new Set());
+    setCategoryFilter("all");
+    setDraggingId(null);
+    setActionError(null);
+  }
+
+  function clearFilters() {
+    setPeriodFilter("all");
+    setCategoryFilter("all");
+  }
+
+  function discardDraft(budgetId: string) {
+    setDrafts((current) => current.filter((draft) => draft.budgetId !== budgetId));
+  }
+
+  /** Drops what the page still holds about deleted budgets. */
+  function forgetBudgets(budgetIds: string[]) {
+    setSelectedIds((current) => new Set([...current].filter((id) => !budgetIds.includes(id))));
+    setDrafts((current) => current.filter((draft) => !budgetIds.includes(draft.budgetId)));
+  }
 
   useEffect(() => {
     setPage(1);
@@ -298,11 +471,12 @@ export default function BudgetsPage() {
   const effectivePageSize = pageSize === "all" ? Math.max(budgetCards.length, 1) : pageSize;
 
   useEffect(() => {
+    if (!isReady) return;
     const totalPages = Math.max(1, Math.ceil(budgetCards.length / effectivePageSize));
     if (page > totalPages) {
       setPage(totalPages);
     }
-  }, [budgetCards.length, page, effectivePageSize]);
+  }, [isReady, budgetCards.length, page, effectivePageSize]);
 
   const visibleBudgetCards =
     pageSize === "all"
@@ -317,9 +491,17 @@ export default function BudgetsPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
+    // An edit is only saved against values that could be read again.
+    if (isSubmitting || (editing && !editedBudget)) {
+      return;
+    }
+    const year = editing?.year ?? selectedYear;
+    setFormError(null);
+    setActionError(null);
+    setIsSubmitting(true);
 
     const body = JSON.stringify({
+      year,
       category_id: form.category_id,
       period_type: form.period_type,
       currency: form.currency,
@@ -327,15 +509,22 @@ export default function BudgetsPage() {
     });
 
     try {
-      if (editingBudgetId) {
-        await apiRequest<Budget>(`/budgets/${editingBudgetId}`, { method: "PATCH", body });
-        toast("Presupuesto actualizado", "success");
+      if (editing) {
+        const updated = await apiRequest<Budget>(`/budgets/${editing.budgetId}`, { method: "PATCH", body });
+        const message = `Presupuesto de ${year} actualizado`;
+        toast(message, "success");
+        reloadAfterSave(year, message, (current) =>
+          current.map((budget) => (budget.id === updated.id ? updated : budget)),
+        );
+        discardDraft(editing.budgetId);
       } else {
-        await apiRequest<Budget>("/budgets", { method: "POST", body });
-        toast(form.period_type === "annual" ? "Presupuesto anual creado" : "Presupuesto mensual creado", "success");
+        const created = await apiRequest<Budget>("/budgets", { method: "POST", body });
+        const message = `Presupuesto ${form.period_type === "annual" ? "anual" : "mensual"} de ${year} creado`;
+        toast(message, "success");
+        reloadAfterSave(year, message, (current) => [...current, created]);
       }
 
-      setEditingBudgetId(null);
+      setEditing(null);
       setForm({
         category_id: "",
         period_type: "monthly",
@@ -343,21 +532,22 @@ export default function BudgetsPage() {
         amount: "",
       });
       setIsDialogOpen(false);
-      await loadAll(selectedYear);
     } catch (requestError) {
-      setError(
+      setFormError(
         requestError instanceof Error
           ? requestError.message
-          : editingBudgetId
+          : editing
             ? "No se pudo actualizar el presupuesto"
             : "No se pudo crear el presupuesto",
       );
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
   function openCreateDialog() {
-    setEditingBudgetId(null);
-    setError(null);
+    setEditing(null);
+    setFormError(null);
     setForm({
       category_id: "",
       period_type: "monthly",
@@ -367,16 +557,44 @@ export default function BudgetsPage() {
     setIsDialogOpen(true);
   }
 
-  function openEditDialog(budget: (typeof budgetCards)[number]) {
-    setEditingBudgetId(budget.id);
-    setError(null);
-    setForm({
-      category_id: budget.category_id,
-      period_type: budget.period_type,
-      currency: budget.currency,
-      amount: String(budget.amount),
-    });
+  function openEditDialog(budget: BudgetCard) {
+    const original = toFormState(budget);
+    const edit = { budgetId: budget.id, year: selectedYear, label: getBudgetLabel(budget), original };
+    resumeEdit(drafts.find((draft) => draft.budgetId === budget.id) ?? { ...edit, form: original });
+  }
+
+  function resumeEdit({ form: draftForm, ...edit }: BudgetDraft) {
+    setEditing(edit);
+    setFormError(null);
+    setForm(draftForm);
     setIsDialogOpen(true);
+  }
+
+  function closeFormDialog() {
+    if (isSubmitting) return;
+    // A recovered draft is only dropped by saving it or discarding it.
+    setDrafts((current) =>
+      current.map((draft) => (draft.budgetId === editing?.budgetId ? { ...draft, ...editing, form } : draft)),
+    );
+    setIsDialogOpen(false);
+    setEditing(null);
+  }
+
+  function handleResumeDraft(draft: BudgetDraft) {
+    restoresFocusRef.current = true;
+    resumeEdit(draft);
+  }
+
+  function handleDiscardDraft(budgetId: string) {
+    restoresFocusRef.current = true;
+    discardDraft(budgetId);
+  }
+
+  /** Drops the edited values and starts again from the current ones. */
+  function loadCurrentValues(current: Budget) {
+    const original = toFormState(current);
+    setEditing((edit) => edit && { ...edit, original });
+    setForm(original);
   }
 
   async function handleDeleteConfirmed() {
@@ -385,18 +603,21 @@ export default function BudgetsPage() {
     }
 
     const budgetId = confirmDelete.budgetId;
+    const year = selectedYear;
     setConfirmDelete({ open: false, budgetId: null, label: "" });
-    setError(null);
+    setActionError(null);
 
     try {
-      await apiRequest<void>(`/budgets/${budgetId}`, {
+      await apiRequest<void>(`/budgets/${budgetId}?year=${year}`, {
         method: "DELETE",
         skipJson: true,
       });
-      toast("Presupuesto eliminado", "success");
-      await loadAll(selectedYear);
+      const message = `Presupuesto de ${year} eliminado`;
+      toast(message, "success");
+      forgetBudgets([budgetId]);
+      reloadAfterSave(year, message, (current) => current.filter((budget) => budget.id !== budgetId));
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "No se pudo eliminar el presupuesto");
+      reportActionError(year, "No se pudo eliminar el presupuesto", requestError);
     }
   }
 
@@ -414,29 +635,30 @@ export default function BudgetsPage() {
 
   async function handleBatchDelete() {
     const ids = Array.from(selectedIds);
+    const year = selectedYear;
     setConfirmBatchDelete(false);
     if (!ids.length) {
       return;
     }
-    setError(null);
+    setActionError(null);
 
     try {
-      const result = await apiRequest<BudgetBatchDeleteResponse>("/budgets/batch-delete", {
+      const result = await apiRequest<BudgetBatchDeleteResponse>(`/budgets/batch-delete?year=${year}`, {
         method: "POST",
         body: JSON.stringify({ budget_ids: ids }),
       });
-      toast(`${result.deleted_count} presupuesto(s) eliminado(s)`, "success");
-      setSelectedIds(new Set());
-      await loadAll(selectedYear);
+      const message = `Eliminados de ${year}: ${formatBudgetCount(result.deleted_count)}`;
+      toast(message, "success");
+      forgetBudgets(ids);
+      reloadAfterSave(year, message, (current) => current.filter((budget) => !ids.includes(budget.id)));
     } catch (requestError) {
-      setError(
-        requestError instanceof Error ? requestError.message : "No se pudieron eliminar los presupuestos",
-      );
+      reportActionError(year, "No se pudieron eliminar los presupuestos", requestError);
     }
   }
 
   async function handleReorderDrop(targetId: string) {
     const sourceId = draggingId;
+    const year = selectedYear;
     setDraggingId(null);
     if (!sourceId || sourceId === targetId) {
       return;
@@ -449,49 +671,80 @@ export default function BudgetsPage() {
     }
     const [moved] = reordered.splice(fromIndex, 1);
     reordered.splice(toIndex, 0, moved);
-    setBudgets(reordered.map((budget, index) => ({ ...budget, position: index })));
+    setActionError(null);
+    void mutate(
+      budgetsPath(year),
+      reordered.map((budget, index) => ({ ...budget, position: index })),
+      { revalidate: false },
+    );
 
     try {
-      await apiRequest<void>("/budgets/reorder", {
+      await apiRequest<void>(`/budgets/reorder?year=${year}`, {
         method: "POST",
         body: JSON.stringify({ budget_ids: reordered.map((budget) => budget.id) }),
         skipJson: true,
       });
+      // The new order is already on screen.
+      reloadAfterSave(year, `Orden de ${year} guardado`, (current) => current);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "No se pudo reordenar");
-      await loadAll(selectedYear);
+      reportActionError(year, "No se pudo guardar el orden", requestError);
+      void mutate(budgetsPath(year));
     }
   }
 
-  async function openBreakdown(budget: BudgetCard) {
-    const year = Number(selectedYear);
+  function getBudgetLabel(budget: Pick<Budget, "category_id" | "period_type">): string {
+    return `${categoryMap.get(budget.category_id)?.name ?? "Categoría"} · ${getBudgetPeriodLabel(budget)}`;
+  }
+
+  function reportActionError(year: number, summary: string, requestError: unknown) {
+    const detail = requestError instanceof Error ? `: ${requestError.message}` : "";
+    // The year is part of the message because the user may be on another one by now.
+    setActionError(`${summary} de ${year}${detail}`);
+  }
+
+  function handleCopied(result: BudgetCopyResponse) {
+    const copiedCount = result.items.filter((item) => item.status === "copy").length;
+    setIsCopyDialogOpen(false);
+    const message = `Copiados a ${result.year}: ${formatBudgetCount(copiedCount)}`;
+    toast(message, "success");
+    // The answer has no ids for the new budgets.
+    reloadAfterSave(result.year, message, () => undefined);
+  }
+
+  function openBreakdown(budget: BudgetCard) {
     const month = Number(selectedMonth);
+    const isAnnual = budget.period_type === "annual";
     const paddedMonth = String(month).padStart(2, "0");
-    const dateFrom =
-      budget.period_type === "annual" ? `${year}-01-01` : `${year}-${paddedMonth}-01`;
-    const dateTo =
-      budget.period_type === "annual"
-        ? `${year}-12-31`
-        : `${year}-${paddedMonth}-${String(new Date(year, month, 0).getDate()).padStart(2, "0")}`;
+    const lastDay = String(new Date(selectedYear, month, 0).getDate()).padStart(2, "0");
+    const dateFrom = isAnnual ? `${selectedYear}-01-01` : `${selectedYear}-${paddedMonth}-01`;
+    const dateTo = isAnnual ? `${selectedYear}-12-31` : `${selectedYear}-${paddedMonth}-${lastDay}`;
 
-    setBreakdownBudget(budget);
-    setBreakdownTransactions([]);
-    setIsBreakdownLoading(true);
-
-    try {
-      const response = await apiRequest<PaginatedResponse<Transaction>>(
-        `/transactions?limit=100&category_id=${budget.category_id}&date_from=${dateFrom}&date_to=${dateTo}&sort_by=date&sort_order=desc`,
-      );
-      setBreakdownTransactions(response.items.filter((transaction) => Number(transaction.amount) < 0));
-    } catch (requestError) {
-      setError(
-        requestError instanceof Error ? requestError.message : "No se pudieron cargar las transacciones",
-      );
-    } finally {
-      setIsBreakdownLoading(false);
-    }
+    setBreakdown({
+      budget,
+      periodLabel: isAnnual ? `Gastos del año ${selectedYear}` : `Gastos de ${formatMonthLabel(selectedYear, month)}`,
+      path: `/transactions?category_id=${budget.category_id}&date_from=${dateFrom}&date_to=${dateTo}&sort_by=date&sort_order=desc`,
+    });
   }
 
+  function handleBreakdownRetry() {
+    // The button is about to disappear: focus goes to the dialog instead of being lost.
+    breakdownRef.current?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    void breakdownQuery.mutate();
+  }
+
+  const previousYear = selectedYear - 1;
+  const canCopyPrevious = selectedYear > MIN_BUDGET_YEAR;
+  const loadErrorDetail = loadError instanceof Error ? `: ${loadError.message.replace(/\.$/, "")}` : "";
+  const unreadSave = unreadSaves[selectedYear];
+  const loadErrorMessage = unreadSave
+    ? `${unreadSave}, pero no se pudieron volver a cargar los datos${loadErrorDetail}. El cambio está guardado. Reintentar solo vuelve a leerlos.`
+    : `No se pudieron cargar los presupuestos de ${selectedYear}${loadErrorDetail}`;
+  const yearDrafts = drafts.filter((draft) => draft.year === selectedYear);
+  const isEditOutdated = Boolean(
+    editing && editedBudget && !hasSameValues(toFormState(editedBudget), editing.original),
+  );
+  const isEditDeleted = Boolean(editing && isReady && !editedBudget);
+  const isSubmitBlocked = isSubmitting || Boolean(editing && !editedBudget);
   const inputClasses = "w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-4 py-2.5 outline-none transition-all focus:border-[var(--app-accent)] focus:shadow-[0_0_0_3px_var(--app-accent-soft)]";
 
   return (
@@ -499,34 +752,37 @@ export default function BudgetsPage() {
       <PageHeader
         eyebrow="Presupuestos"
         title="Control de presupuestos"
-        description="Define un objetivo mensual o anual por categoría una sola vez; se reaplica a cada periodo automáticamente."
+        description="Cada año tiene sus propios objetivos por categoría, mensuales o anuales. Cambiar un año no afecta a los demás."
       />
 
       <div className="flex flex-col items-start justify-between gap-2.5 sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-2.5">
-          <label className="text-xs font-medium uppercase tracking-[0.08em] text-[var(--app-muted)]" htmlFor="budget-month">Periodo</label>
-          <select
-            id="budget-month"
-            aria-label="Mes del periodo"
-            value={selectedMonth}
-            onChange={(event) => setSelectedMonth(event.target.value)}
-            className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2 text-sm outline-none transition-all focus:border-[var(--app-accent)]"
-          >
-            {MONTH_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-          <select
-            id="budget-year"
-            aria-label="Año del periodo"
-            value={selectedYear}
-            onChange={(event) => setSelectedYear(event.target.value)}
-            className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2 text-sm outline-none transition-all focus:border-[var(--app-accent)]"
-          >
-            {[currentYear - 1, currentYear, currentYear + 1].map((year) => (
-              <option key={year} value={String(year)}>{year}</option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2 text-sm text-[var(--app-muted)]">
+            <label htmlFor="budget-year">Año</label>
+            <select
+              id="budget-year"
+              value={selectedYear}
+              onChange={(event) => handleYearChange(Number(event.target.value))}
+              className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2 text-sm font-semibold text-[var(--app-ink)] outline-none transition-all focus:border-[var(--app-accent)]"
+            >
+              {yearOptions.map((year) => (
+                <option key={year} value={year}>{year}</option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-2 text-sm text-[var(--app-muted)]">
+            <label htmlFor="budget-month">Mes</label>
+            <select
+              id="budget-month"
+              value={selectedMonth}
+              onChange={(event) => setSelectedMonth(event.target.value)}
+              className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2 text-sm text-[var(--app-ink)] outline-none transition-all focus:border-[var(--app-accent)]"
+            >
+              {MONTH_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </div>
 
           <div className="inline-flex rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] p-0.5" role="group" aria-label="Filtrar por periodicidad">
             {(
@@ -578,15 +834,83 @@ export default function BudgetsPage() {
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateDialog}
-          className="inline-flex items-center gap-2 rounded-xl bg-[var(--app-accent)] px-3.5 py-2 text-sm font-medium text-white transition-all hover:brightness-110"
-        >
-          <Plus className="h-4 w-4" />
-          Nuevo presupuesto
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          {canCopyPrevious ? (
+            <button
+              type="button"
+              onClick={() => setIsCopyDialogOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel)] px-3.5 py-2 text-sm font-medium text-[var(--app-ink)] transition-all hover:bg-[var(--app-muted-surface)]"
+            >
+              <Copy className="h-4 w-4" aria-hidden="true" />
+              Copiar de {previousYear}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={openCreateDialog}
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--app-accent)] px-3.5 py-2 text-sm font-medium text-white transition-all hover:brightness-110"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nuevo presupuesto
+          </button>
+        </div>
       </div>
+
+      {loadError || actionError ? (
+        <div
+          ref={alertRef}
+          role="alert"
+          tabIndex={-1}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--app-danger-soft)] px-4 py-3 text-sm text-[var(--app-danger)]"
+        >
+          <div className="space-y-1">
+            {actionError ? <p>{actionError}</p> : null}
+            {loadError ? <p>{loadErrorMessage}</p> : null}
+          </div>
+          {loadError ? (
+            <button type="button" onClick={handleReload} className="font-semibold underline underline-offset-2">
+              Reintentar
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {yearDrafts.length ? (
+        <section
+          aria-label={`Cambios sin guardar de ${selectedYear}`}
+          className="space-y-2 rounded-2xl border border-[var(--app-border)] bg-[var(--app-panel)] px-4 py-3 text-sm text-[var(--app-ink)]"
+        >
+          {yearDrafts.map((draft, index) => (
+            <div key={draft.budgetId} className="flex flex-wrap items-center justify-between gap-3">
+              <p>
+                Cambios sin guardar en {draft.label}.
+                {isReady ? null : " Podrás continuar cuando se recarguen los datos."}
+              </p>
+              <div className="flex items-center gap-4">
+                {isReady ? (
+                  <button
+                    ref={index === 0 ? resumeDraftRef : undefined}
+                    type="button"
+                    aria-label={`Continuar edición de ${draft.label}`}
+                    onClick={() => handleResumeDraft(draft)}
+                    className="font-semibold text-[var(--app-accent)] underline underline-offset-2"
+                  >
+                    Continuar edición
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label={`Descartar borrador de ${draft.label}`}
+                  onClick={() => handleDiscardDraft(draft.budgetId)}
+                  className="text-[var(--app-muted)] underline underline-offset-2 hover:text-[var(--app-ink)]"
+                >
+                  Descartar borrador
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      ) : null}
 
       {isLoading ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -596,28 +920,21 @@ export default function BudgetsPage() {
           <CardSkeleton />
           <CardSkeleton />
         </div>
-      ) : (
-        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <SummaryCard title="Presupuestado / mes" value={summary.budgetedMonthly} currency={settings?.default_currency || "EUR"} tone="neutral" />
-          <SummaryCard title="Presupuestado / año" value={summary.budgetedAnnual} currency={settings?.default_currency || "EUR"} tone="neutral" />
+      ) : isReady && budgets.length ? (
+        <section aria-label={`Totales de ${selectedYear}`} className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <SummaryCard title="Presupuestado al mes" value={summary.budgetedMonthly} currency={settings?.default_currency || "EUR"} tone="neutral" />
+          <SummaryCard title={`Presupuestado en ${selectedYear}`} value={summary.budgetedAnnual} currency={settings?.default_currency || "EUR"} tone="neutral" />
           <SummaryCard title="Gastado (periodo)" value={summary.spentPeriod} currency={settings?.default_currency || "EUR"} tone="danger" />
           <SummaryCard title="Disponible del mes" value={summary.availableMonth} currency={settings?.default_currency || "EUR"} tone={summary.availableMonth >= 0 ? "success" : "danger"} />
-          <SummaryCard title="Disponible del año" value={summary.availableYear} currency={settings?.default_currency || "EUR"} tone={summary.availableYear >= 0 ? "success" : "danger"} />
+          <SummaryCard title={`Disponible en ${selectedYear}`} value={summary.availableYear} currency={settings?.default_currency || "EUR"} tone={summary.availableYear >= 0 ? "success" : "danger"} />
         </section>
-      )}
+      ) : null}
 
       <Modal
         open={isDialogOpen}
-        onClose={() => {
-          setIsDialogOpen(false);
-          setEditingBudgetId(null);
-        }}
-        title={editingBudgetId ? "Editar presupuesto" : "Nuevo presupuesto"}
-        description={
-          editingBudgetId
-            ? "Ajusta el objetivo del presupuesto y su periodicidad."
-            : "Un presupuesto mensual se reaplica cada mes; uno anual cubre todo el año, sin tener que crearlo de nuevo."
-        }
+        onClose={closeFormDialog}
+        title={editing ? `Editar presupuesto de ${selectedYear}` : `Nuevo presupuesto de ${selectedYear}`}
+        description={`Solo se aplica a ${selectedYear}. Un importe mensual cuenta para cada mes; uno anual, para el año completo.`}
       >
         <form className="space-y-4" onSubmit={handleSubmit}>
           <select required aria-label="Categoría del presupuesto" value={form.category_id} onChange={(event) => setForm((current) => ({ ...current, category_id: event.target.value }))} className={inputClasses}>
@@ -634,17 +951,43 @@ export default function BudgetsPage() {
             <input required aria-label="Divisa del presupuesto" value={form.currency} maxLength={3} onChange={(event) => setForm((current) => ({ ...current, currency: event.target.value.toUpperCase() }))} className={`${inputClasses} uppercase`} />
             <input required aria-label="Importe del presupuesto" value={form.amount} onChange={(event) => setForm((current) => ({ ...current, amount: event.target.value }))} placeholder="120.00" className={inputClasses} />
           </div>
-          {error ? <p className="text-sm text-[var(--app-danger)]">{error}</p> : null}
-          <button type="submit" className="inline-flex w-full items-center justify-center rounded-xl bg-[var(--app-accent)] px-4 py-2.5 text-sm font-semibold text-white transition-all hover:brightness-110">
-            {editingBudgetId ? "Guardar cambios" : "Crear presupuesto"}
+          {isEditDeleted ? (
+            <p role="alert" className="text-sm text-[var(--app-danger)]">
+              Este presupuesto ya no existe en {selectedYear}. No se pueden guardar los cambios.
+            </p>
+          ) : null}
+          {isEditOutdated && editedBudget ? (
+            <div role="alert" className="space-y-2 rounded-xl bg-[var(--app-danger-soft)] px-4 py-3 text-sm text-[var(--app-danger)]">
+              <p>
+                Este presupuesto ha cambiado desde que empezaste a editarlo. Ahora es {getBudgetLabel(editedBudget)} ·{" "}
+                <AmountValue amount={editedBudget.amount} currency={editedBudget.currency} className="![color:inherit]" />.
+                Si guardas, tu borrador sustituye esos valores.
+              </p>
+              <button type="button" onClick={() => loadCurrentValues(editedBudget)} className="font-semibold underline underline-offset-2">
+                Usar los valores actuales
+              </button>
+            </div>
+          ) : null}
+          {formError ? <p role="alert" className="text-sm text-[var(--app-danger)]">{formError}</p> : null}
+          <button type="submit" aria-disabled={isSubmitBlocked} className="inline-flex w-full items-center justify-center rounded-xl bg-[var(--app-accent)] px-4 py-2.5 text-sm font-semibold text-white transition-all hover:brightness-110 aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
+            {isSubmitting ? "Guardando…" : isEditOutdated ? "Sustituir y guardar" : editing ? "Guardar cambios" : "Crear presupuesto"}
           </button>
         </form>
       </Modal>
 
+      {isCopyDialogOpen ? (
+        <CopyPreviousDialog
+          year={selectedYear}
+          categoryMap={categoryMap}
+          onClose={() => setIsCopyDialogOpen(false)}
+          onCopied={handleCopied}
+        />
+      ) : null}
+
       <ConfirmDialog
         open={confirmDelete.open}
         title="Eliminar presupuesto"
-        description={`¿Quieres eliminar el presupuesto de ${confirmDelete.label}? Esta acción no se puede deshacer.`}
+        description={`¿Quieres eliminar el presupuesto de ${selectedYear} de ${confirmDelete.label}? Los demás años no cambian. Esta acción no se puede deshacer.`}
         onConfirm={() => void handleDeleteConfirmed()}
         onCancel={() => setConfirmDelete({ open: false, budgetId: null, label: "" })}
       />
@@ -652,70 +995,75 @@ export default function BudgetsPage() {
       <ConfirmDialog
         open={confirmBatchDelete}
         title="Eliminar presupuestos"
-        description={`¿Eliminar ${selectedIds.size} presupuesto(s) seleccionado(s)? Esta acción no se puede deshacer.`}
+        description={`¿Eliminar de ${selectedYear} ${formatBudgetCount(selectedIds.size)}? Los demás años no cambian. Esta acción no se puede deshacer.`}
         onConfirm={() => void handleBatchDelete()}
         onCancel={() => setConfirmBatchDelete(false)}
       />
 
       <Modal
-        open={breakdownBudget !== null}
-        onClose={() => setBreakdownBudget(null)}
-        title={`Desglose · ${breakdownBudget?.category?.name ?? "Categoría"}`}
-        description={
-          breakdownBudget
-            ? breakdownBudget.period_type === "annual"
-              ? `Gastos del año ${selectedYear}`
-              : `Gastos de ${formatMonthLabel(Number(selectedYear), Number(selectedMonth))}`
-            : ""
-        }
+        open={breakdown !== null}
+        onClose={() => setBreakdown(null)}
+        title={`Desglose · ${breakdown?.budget.category?.name ?? "Categoría"}`}
+        description={breakdown?.periodLabel ?? ""}
       >
-        {breakdownBudget ? (
-          isBreakdownLoading ? (
-            <p className="py-6 text-center text-sm text-[var(--app-muted)]">Cargando transacciones…</p>
-          ) : breakdownTransactions.length ? (
-            <div className="space-y-3">
-              <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
-                {breakdownTransactions.map((transaction) => (
-                  <div
-                    key={transaction.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-3.5 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-[var(--app-ink)]">{transaction.description}</p>
-                      <p className="text-xs text-[var(--app-muted)]">{formatDate(transaction.date)}</p>
+        {breakdown ? (
+          <div ref={breakdownRef}>
+            {breakdownQuery.error && !breakdownQuery.isValidating ? (
+              <div role="alert" className="space-y-2 py-6 text-center text-sm text-[var(--app-danger)]">
+                <p>No se pudieron cargar las transacciones.</p>
+                <button type="button" onClick={handleBreakdownRetry} className="font-semibold underline underline-offset-2">
+                  Reintentar
+                </button>
+              </div>
+            ) : breakdownQuery.error || !breakdownQuery.data ? (
+              <p className="py-6 text-center text-sm text-[var(--app-muted)]">Cargando transacciones…</p>
+            ) : breakdownTransactions.length ? (
+              <div className="space-y-3">
+                <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
+                  {breakdownTransactions.map((transaction) => (
+                    <div
+                      key={transaction.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-[var(--app-ink)]">{transaction.description}</p>
+                        <p className="text-xs text-[var(--app-muted)]">{formatDate(transaction.date)}</p>
+                      </div>
+                      <AmountValue
+                        amount={Number(transaction.amount)}
+                        currency={transaction.currency}
+                        className="shrink-0 text-sm font-semibold"
+                      />
                     </div>
-                    <AmountValue
-                      amount={Number(transaction.amount)}
-                      currency={transaction.currency}
-                      className="shrink-0 text-sm font-semibold"
-                    />
-                  </div>
-                ))}
+                  ))}
+                </div>
+                <div className="flex items-center justify-between border-t border-[var(--app-border)] pt-3 text-sm font-semibold">
+                  <span className="text-[var(--app-muted)]">Total gastado</span>
+                  <AmountValue amount={breakdown.budget.spent} currency={breakdown.budget.currency} />
+                </div>
               </div>
-              <div className="flex items-center justify-between border-t border-[var(--app-border)] pt-3 text-sm font-semibold">
-                <span className="text-[var(--app-muted)]">Total gastado</span>
-                <AmountValue amount={breakdownBudget.spent} currency={breakdownBudget.currency} />
-              </div>
-            </div>
-          ) : (
-            <p className="py-6 text-center text-sm text-[var(--app-muted)]">
-              No hay transacciones en este periodo para esta categoría.
-            </p>
-          )
+            ) : (
+              <p className="py-6 text-center text-sm text-[var(--app-muted)]">
+                No hay transacciones en este periodo para esta categoría.
+              </p>
+            )}
+          </div>
         ) : null}
       </Modal>
 
       {isLoading ? (
         <ListSkeleton rows={4} />
-      ) : (
+      ) : isReady ? (
         <Card className="animate-slideUp">
           <CardHeader className="flex flex-row items-center justify-between">
-            <div>
-              <CardTitle className="text-lg">Presupuestos</CardTitle>
-              <p className="mt-1 text-xs text-[var(--app-muted)]">
-                Gastado de los mensuales en {formatMonthLabel(Number(selectedYear), Number(selectedMonth))};
-                de los anuales en {selectedYear}.
-              </p>
+            <div ref={listTitleRef} tabIndex={-1}>
+              <CardTitle className="text-lg">Presupuestos de {selectedYear}</CardTitle>
+              {budgets.length ? (
+                <p className="mt-1 text-xs text-[var(--app-muted)]">
+                  Gastado de los mensuales en {formatMonthLabel(selectedYear, Number(selectedMonth))};
+                  de los anuales en {selectedYear}.
+                </p>
+              ) : null}
             </div>
             <div className="rounded-full bg-[var(--app-muted-surface)] px-2.5 py-1 text-xs text-[var(--app-muted)]">
               {budgetCards.length} total
@@ -727,7 +1075,7 @@ export default function BudgetsPage() {
                 {selectedIds.size > 0 ? (
                   <div className="mb-3 flex items-center justify-between rounded-xl border border-[var(--app-accent)] bg-[var(--app-accent-soft)] px-4 py-2.5 text-sm">
                     <span className="font-medium text-[var(--app-accent)]">
-                      {selectedIds.size} seleccionado(s)
+                      {selectedIds.size === 1 ? "1 seleccionado" : `${selectedIds.size} seleccionados`}
                     </span>
                     <div className="flex items-center gap-2">
                       <button
@@ -760,12 +1108,12 @@ export default function BudgetsPage() {
                       onDropCard={() => void handleReorderDrop(budget.id)}
                       onToggleSelect={() => toggleSelect(budget.id)}
                       onEdit={() => openEditDialog(budget)}
-                      onBreakdown={() => void openBreakdown(budget)}
+                      onBreakdown={() => openBreakdown(budget)}
                       onDelete={() =>
                         setConfirmDelete({
                           open: true,
                           budgetId: budget.id,
-                          label: `${budget.category?.name ?? "Categoría"} · ${getBudgetPeriodLabel(budget)}`,
+                          label: getBudgetLabel(budget),
                         })
                       }
                     />
@@ -791,19 +1139,32 @@ export default function BudgetsPage() {
                   </label>
                 </div>
               </>
+            ) : budgets.length ? (
+              <EmptyState
+                title="Ningún presupuesto coincide con los filtros"
+                description={`Hay ${formatBudgetCount(budgets.length)} en ${selectedYear} con otra periodicidad o categoría.`}
+                icon={PiggyBank}
+                actionLabel="Quitar filtros"
+                onAction={clearFilters}
+                variant="plain"
+              />
             ) : (
               <EmptyState
-                title="No hay presupuestos todavía"
-                description="Crea un objetivo mensual o anual por categoría y verás aquí el progreso del periodo."
+                title={`${selectedYear} no tiene presupuestos`}
+                description={
+                  canCopyPrevious
+                    ? `Crea uno nuevo o parte de los de ${previousYear}. Verás los importes antes de copiar nada.`
+                    : "Usa «Nuevo presupuesto» para definir el primero."
+                }
                 icon={PiggyBank}
-                actionLabel="Nuevo presupuesto"
-                onAction={openCreateDialog}
+                actionLabel={canCopyPrevious ? `Ver importes de ${previousYear}` : undefined}
+                onAction={() => setIsCopyDialogOpen(true)}
                 variant="plain"
               />
             )}
           </CardContent>
         </Card>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -1010,6 +1371,7 @@ function BudgetActionsMenu({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1035,6 +1397,8 @@ function BudgetActionsMenu({
   }, [isOpen]);
 
   function runAndClose(action: () => void) {
+    // The chosen item disappears with the menu, so the dialog it opens returns focus here.
+    triggerRef.current?.focus();
     action();
     setIsOpen(false);
   }
@@ -1042,6 +1406,7 @@ function BudgetActionsMenu({
   return (
     <div ref={menuRef} className="relative z-30">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setIsOpen((current) => !current)}
         className="rounded-lg p-1 text-[var(--app-muted)] transition-all hover:bg-[var(--app-muted-surface)]"

@@ -3,6 +3,11 @@ import { notifyFatalAppError } from "@/lib/fatal-error";
 
 type RequestOptions = RequestInit & {
   skipJson?: boolean;
+  /**
+   * Network and 5xx failures only reject, instead of also replacing the whole app with
+   * the error screen. For reads whose caller shows the failure and offers a retry.
+   */
+  handlesFatalErrors?: boolean;
 };
 
 export class ApiError extends Error {
@@ -20,7 +25,7 @@ export class ApiError extends Error {
 }
 
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { headers, skipJson, ...rest } = options;
+  const { headers, skipJson, handlesFatalErrors = false, ...rest } = options;
   const requestHeaders = new Headers(headers);
   if (!(rest.body instanceof FormData) && !requestHeaders.has("Content-Type")) {
     requestHeaders.set("Content-Type", "application/json");
@@ -35,7 +40,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       headers: requestHeaders,
     });
   } catch (error) {
-    notifyFatalAppError();
+    if (!handlesFatalErrors) {
+      notifyFatalAppError();
+    }
     throw new ApiError(getNetworkErrorMessage(error), 0, { isFatal: true });
   }
 
@@ -44,7 +51,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const payload = (await tryReadJson(response)) as { detail?: unknown } | null;
     const isFatal = response.status >= 500;
 
-    if (isFatal) {
+    if (isFatal && !handlesFatalErrors) {
       notifyFatalAppError({ requestId });
     }
 

@@ -195,7 +195,10 @@ el servicio.
 | `ALLOW_REGISTRATION` | `false`. |
 | `FRONTEND_ORIGIN` | Origen HTTPS público del frontend, con esquema y sin ruta. |
 
-Antes de actualizar una instancia existente, haz una copia de la base y confirma
+Antes de actualizar una instancia existente, detén los procesos antiguos de API
+y carga y espera a que terminen las escrituras. Revisa el [corte y la recuperación
+de presupuestos por año](apps/backend/README.md#preparación-y-recuperación).
+Con los procesos detenidos, haz una copia de la base y confirma
 el correo guardado en el usuario que contiene tus datos. Aplica la migración y
 establece su contraseña desde la imagen nueva, contra esa misma base y antes de
 arrancar el backend nuevo. Usa el nombre del servicio de backend de tu Compose en
