@@ -1062,6 +1062,7 @@
           }
         },
         "required": [
+          "year",
           "category_id",
           "currency",
           "amount"
@@ -1364,6 +1365,9 @@
             "type": "integer"
           }
         },
+        "required": [
+          "year"
+        ],
         "title": "BudgetUpdate",
         "type": "object"
       },
@@ -1403,6 +1407,7 @@
           }
         },
         "required": [
+          "year",
           "category_id",
           "currency",
           "amount"
@@ -5103,9 +5108,8 @@
           {
             "in": "query",
             "name": "year",
-            "required": false,
+            "required": true,
             "schema": {
-              "default": 2026,
               "maximum": 2100,
               "minimum": 2000,
               "title": "Year",
@@ -5331,9 +5335,8 @@
           {
             "in": "query",
             "name": "year",
-            "required": false,
+            "required": true,
             "schema": {
-              "default": 2026,
               "maximum": 2100,
               "minimum": 2000,
               "title": "Year",
@@ -5493,9 +5496,8 @@
           {
             "in": "query",
             "name": "year",
-            "required": false,
+            "required": true,
             "schema": {
-              "default": 2026,
               "maximum": 2100,
               "minimum": 2000,
               "title": "Year",
@@ -5651,9 +5653,8 @@
           {
             "in": "query",
             "name": "year",
-            "required": false,
+            "required": true,
             "schema": {
-              "default": 2026,
               "maximum": 2100,
               "minimum": 2000,
               "title": "Year",
@@ -5729,9 +5730,8 @@
           {
             "in": "query",
             "name": "year",
-            "required": false,
+            "required": true,
             "schema": {
-              "default": 2026,
               "maximum": 2100,
               "minimum": 2000,
               "title": "Year",

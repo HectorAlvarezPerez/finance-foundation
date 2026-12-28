@@ -146,8 +146,6 @@ def execute(api: FinanceClient, args: argparse.Namespace) -> Any:
             budgets = payload.get("budgets", [])
             if isinstance(budgets, list):
                 for budget in budgets:
-                    if isinstance(budget, dict) and "year" not in budget:
-                        continue
                     year = budget.get("year") if isinstance(budget, dict) else None
                     if type(year) is not int or not 2000 <= year <= 2100:
                         raise FFError("Each budget requires an integer year between 2000 and 2100")
