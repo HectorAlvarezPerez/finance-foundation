@@ -95,13 +95,21 @@ def require_mutable_movement(row: Transaction) -> None:
 
 
 def _batch_response(batch: AgentBatch) -> AgentBatchResponse:
+    summary = BatchSummary.model_validate(batch.summary)
+    if batch.undone_at is None and any(
+        "year" not in budget for budget in batch.summary.get("budgets", [])
+    ):
+        summary.warnings.append(
+            "Lote anterior a la migración. Al deshacerlo, solo se revierten los presupuestos "
+            "originales de 2026. Las copias independientes de 2000 a 2025 se conservan."
+        )
     return AgentBatchResponse(
         id=batch.id,
         state="undone" if batch.undone_at is not None else "committed",
         source=BatchSource.model_validate(batch.source) if batch.source is not None else None,
         created_at=as_utc(batch.created_at),
         undone_at=as_utc(batch.undone_at) if batch.undone_at is not None else None,
-        summary=BatchSummary.model_validate(batch.summary),
+        summary=summary,
     )
 
 
@@ -148,6 +156,9 @@ def apply_batch(db: Session, actor: AgentActor, payload: AgentBatchRequest) -> A
     applied = BatchApplication(db, actor.user_id, payload)
     applied.run()
     batch.summary = applied.summary.model_dump(mode="json")
+    # Distinguish new 2026 writes from summaries predating the migration.
+    for budget in batch.summary["budgets"]:
+        budget["year"] = 2026
     batch.changes = {
         "rows": applied.changes,
         "bank_line_count": sum(line.status != "known" for line in applied.summary.bank_lines),
@@ -782,6 +793,7 @@ class BatchApplication:
                 select(Budget)
                 .where(
                     Budget.user_id == self.user_id,
+                    Budget.year == 2026,
                     Budget.category_id == draft.category_id,
                     Budget.period_type == period,
                 )

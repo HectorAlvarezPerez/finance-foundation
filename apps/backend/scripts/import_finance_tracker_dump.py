@@ -28,7 +28,6 @@ from app.repositories.user_repository import UserRepository
 COPY_BLOCK_PATTERN = re.compile(
     r'^COPY "public"\."(?P<table>[^"]+)" \((?P<columns>.*?)\) FROM stdin;$'
 )
-RECURRING_BUDGET_BASE_YEAR = 2000
 UUID_NAMESPACE = uuid.UUID("37dfd0be-dca0-43a4-9634-fadca0d45184")
 
 
@@ -191,12 +190,9 @@ def build_budget_rows(
     source_rows: Iterable[dict[str, str | None]],
     *,
     selected_users: dict[uuid.UUID, SelectedUser],
-    current_year: int,
 ) -> list[Budget]:
-    # Recurring budget model: one budget per (user, category, period_type).
-    # The tracker dump may hold several concrete (year, month) rows per group, so
-    # collapse them keeping the most recently updated one.
-    chosen: dict[tuple[uuid.UUID, uuid.UUID, str], tuple[datetime, Budget]] = {}
+    # Keep the latest monthly template within each explicit calendar year.
+    chosen: dict[tuple[uuid.UUID, uuid.UUID, str, int], tuple[datetime, Budget]] = {}
 
     for row in source_rows:
         source_user_id = parse_uuid(row.get("user_id"))
@@ -210,9 +206,13 @@ def build_budget_rows(
         updated_at = parse_datetime(row["updated_at"]) if row.get("updated_at") else created_at
         category_id = parse_uuid(row["category_id"])
 
-        key = (source_user_id, category_id, period_type)
+        year = int(row.get("year") or 0)
+        if not 2000 <= year <= 2100:
+            raise ValueError("Each budget requires a year between 2000 and 2100")
+        key = (source_user_id, category_id, period_type, year)
         budget = Budget(
-            id=uuid.uuid5(UUID_NAMESPACE, f"{source_user_id}:{category_id}:{period_type}"),
+            id=uuid.uuid5(UUID_NAMESPACE, f"{source_user_id}:{category_id}:{period_type}:{year}"),
+            year=year,
             user_id=source_user_id,
             category_id=category_id,
             period_type=period_type,
@@ -238,7 +238,8 @@ def main() -> None:
         for user in (parse_user_mapping(raw_value) for raw_value in args.users)
     }
     dump = parse_dump(Path(args.dump_path))
-    current_year = datetime.now(UTC).year
+
+    budgets = build_budget_rows(dump.get("budgets", []), selected_users=selected_users)
 
     with SessionLocal() as session:
         existing_users = session.scalars(
@@ -352,13 +353,7 @@ def main() -> None:
             ]
         )
 
-        session.add_all(
-            build_budget_rows(
-                dump.get("budgets", []),
-                selected_users=selected_users,
-                current_year=current_year,
-            )
-        )
+        session.add_all(budgets)
 
         session.add_all(
             [
@@ -426,13 +421,7 @@ def main() -> None:
         migrated_holdings = len(source_holdings)
         migrated_prices = len(source_prices)
         migrated_trades = len(source_trades)
-        migrated_budgets = len(
-            build_budget_rows(
-                dump.get("budgets", []),
-                selected_users=selected_users,
-                current_year=current_year,
-            )
-        )
+        migrated_budgets = len(budgets)
 
     print("Imported users:", len(selected_users))
     print("Imported accounts:", migrated_accounts)

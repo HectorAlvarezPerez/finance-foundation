@@ -24,6 +24,7 @@ class BudgetRepository:
         self,
         *,
         user_id: uuid.UUID,
+        year: int = 2026,
         limit: int,
         offset: int,
         period_type: BudgetPeriodType | None = None,
@@ -31,8 +32,14 @@ class BudgetRepository:
         sort_by: str = "position",
         sort_order: str = "asc",
     ) -> tuple[list[Budget], int]:
-        statement: Select[tuple[Budget]] = select(Budget).where(Budget.user_id == user_id)
-        count_statement = select(func.count()).select_from(Budget).where(Budget.user_id == user_id)
+        statement: Select[tuple[Budget]] = select(Budget).where(
+            Budget.user_id == user_id, Budget.year == year
+        )
+        count_statement = (
+            select(func.count())
+            .select_from(Budget)
+            .where(Budget.user_id == user_id, Budget.year == year)
+        )
 
         if period_type is not None:
             statement = statement.where(Budget.period_type == period_type)
@@ -44,7 +51,7 @@ class BudgetRepository:
 
         sort_column = SORT_MAP.get(sort_by, Budget.position)
         statement = statement.order_by(
-            sort_column.asc() if sort_order == "asc" else sort_column.desc()
+            sort_column.asc() if sort_order == "asc" else sort_column.desc(), Budget.id
         )
         statement = statement.limit(limit).offset(offset)
 
@@ -52,20 +59,27 @@ class BudgetRepository:
         total = self.db.scalar(count_statement) or 0
         return items, total
 
-    def get_for_user(self, *, user_id: uuid.UUID, budget_id: uuid.UUID) -> Budget | None:
-        statement = select(Budget).where(Budget.user_id == user_id, Budget.id == budget_id)
+    def get_for_user(
+        self, *, user_id: uuid.UUID, year: int = 2026, budget_id: uuid.UUID
+    ) -> Budget | None:
+        statement = select(Budget).where(
+            Budget.user_id == user_id, Budget.year == year, Budget.id == budget_id
+        )
         return self.db.scalar(statement)
 
     def list_all_for_user(
         self,
         *,
         user_id: uuid.UUID,
+        year: int = 2026,
         period_type: BudgetPeriodType | None = None,
         category_id: uuid.UUID | None = None,
         sort_by: str = "position",
         sort_order: str = "asc",
     ) -> list[Budget]:
-        statement: Select[tuple[Budget]] = select(Budget).where(Budget.user_id == user_id)
+        statement: Select[tuple[Budget]] = select(Budget).where(
+            Budget.user_id == user_id, Budget.year == year
+        )
 
         if period_type is not None:
             statement = statement.where(Budget.period_type == period_type)
@@ -75,7 +89,7 @@ class BudgetRepository:
 
         sort_column = SORT_MAP.get(sort_by, Budget.position)
         statement = statement.order_by(
-            sort_column.asc() if sort_order == "asc" else sort_column.desc()
+            sort_column.asc() if sort_order == "asc" else sort_column.desc(), Budget.id
         )
         return list(self.db.scalars(statement))
 
@@ -83,11 +97,13 @@ class BudgetRepository:
         self,
         *,
         user_id: uuid.UUID,
+        year: int = 2026,
         category_id: uuid.UUID,
         period_type: BudgetPeriodType,
     ) -> Budget | None:
         statement = select(Budget).where(
             Budget.user_id == user_id,
+            Budget.year == year,
             Budget.category_id == category_id,
             Budget.period_type == period_type,
         )
@@ -113,28 +129,34 @@ class BudgetRepository:
         self.db.delete(budget)
         self.db.flush()
 
-    def delete_many_for_user(self, *, user_id: uuid.UUID, budget_ids: list[uuid.UUID]) -> int:
+    def delete_many_for_user(
+        self, *, user_id: uuid.UUID, year: int = 2026, budget_ids: list[uuid.UUID]
+    ) -> int:
         if not budget_ids:
             return 0
         count = (
             self.db.scalar(
                 select(func.count())
                 .select_from(Budget)
-                .where(Budget.user_id == user_id, Budget.id.in_(budget_ids))
+                .where(Budget.user_id == user_id, Budget.year == year, Budget.id.in_(budget_ids))
             )
             or 0
         )
         self.db.execute(
-            sa_delete(Budget).where(Budget.user_id == user_id, Budget.id.in_(budget_ids))
+            sa_delete(Budget).where(
+                Budget.user_id == user_id, Budget.year == year, Budget.id.in_(budget_ids)
+            )
         )
         self.db.flush()
         return count
 
-    def set_positions(self, *, user_id: uuid.UUID, ordered_ids: list[uuid.UUID]) -> None:
+    def set_positions(
+        self, *, user_id: uuid.UUID, year: int = 2026, ordered_ids: list[uuid.UUID]
+    ) -> None:
         for index, budget_id in enumerate(ordered_ids):
             self.db.execute(
                 sa_update(Budget)
-                .where(Budget.user_id == user_id, Budget.id == budget_id)
+                .where(Budget.user_id == user_id, Budget.year == year, Budget.id == budget_id)
                 .values(position=index)
             )
         self.db.flush()

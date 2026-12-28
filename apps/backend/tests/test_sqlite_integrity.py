@@ -43,7 +43,9 @@ def test_should_delete_all_owner_data_when_the_account_is_deleted_in_sqlite(clie
         category = Category(user_id=owner_id, name="Food", type=CategoryType.EXPENSE)
         db.add(category)
         db.flush()
-        db.add(Budget(user_id=owner_id, category_id=category.id, currency="EUR", amount=10))
+        db.add(
+            Budget(year=2026, user_id=owner_id, category_id=category.id, currency="EUR", amount=10)
+        )
         db.add(Settings(user_id=owner_id, default_currency="EUR", locale="es-ES", theme="system"))
         assert db.scalar(select(func.count()).select_from(Transaction)) == 1
 
