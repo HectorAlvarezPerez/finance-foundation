@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { DashboardSkeleton } from "@/components/ui/skeleton";
 import { apiRequest } from "@/lib/api";
+import { fetchAllCategories } from "@/lib/categories";
 import { formatCurrency, formatDate, formatMonthLabel } from "@/lib/format";
 import type { Account, Budget, Category, InsightsSummary, NetWorth, PaginatedResponse, Transaction } from "@/lib/types";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from "recharts";
@@ -17,12 +18,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 type DashboardState = {
   accounts: PaginatedResponse<Account> | null;
-  categories: PaginatedResponse<Category> | null;
+  categories: Category[] | null;
   recentTransactions: PaginatedResponse<Transaction> | null;
   budgets: PaginatedResponse<Budget> | null;
   insights: InsightsSummary | null;
   netWorth: NetWorth | null;
 };
+
+// The card lists the largest budgets; the counter uses the total of the response.
+const LISTED_BUDGETS = 3;
 
 function getBudgetPeriodLabel(budget: Pick<Budget, "period_type">): string {
   return budget.period_type === "annual" ? "Anual" : "Mensual";
@@ -51,9 +55,9 @@ export default function DashboardPage() {
         const [accounts, categories, recentTransactions, budgets, insights, netWorth] =
           await Promise.all([
             apiRequest<PaginatedResponse<Account>>("/accounts?limit=100"),
-            apiRequest<PaginatedResponse<Category>>("/categories?limit=100"),
+            fetchAllCategories(),
             apiRequest<PaginatedResponse<Transaction>>("/transactions?limit=100&sort_by=date&sort_order=desc"),
-            apiRequest<PaginatedResponse<Budget>>(`/budgets?limit=100&sort_by=amount&sort_order=desc`),
+            apiRequest<PaginatedResponse<Budget>>(`/budgets?limit=${LISTED_BUDGETS}&sort_by=amount&sort_order=desc&year=${currentYear}`),
             apiRequest<InsightsSummary>("/insights/summary"),
             apiRequest<NetWorth>("/insights/net-worth"),
           ]);
@@ -69,7 +73,7 @@ export default function DashboardPage() {
   }, [currentMonth, currentYear]);
 
   const accountMap = new Map(state.accounts?.items.map((account) => [account.id, account]) ?? []);
-  const categoryMap = new Map(state.categories?.items.map((category) => [category.id, category]) ?? []);
+  const categoryMap = new Map(state.categories?.map((category) => [category.id, category]) ?? []);
   const defaultCurrency = state.accounts?.items[0]?.currency ?? "EUR";
   const netWorthCurrency = state.netWorth?.currency ?? defaultCurrency;
   const relevantBudgets = useMemo(
@@ -84,9 +88,9 @@ export default function DashboardPage() {
       income: Number(monthBucket?.income ?? 0),
       expenses: Number(monthBucket?.expenses ?? 0),
       accountsValue: Number(state.netWorth?.accounts_value ?? 0),
-      activeBudgetCount: relevantBudgets.length,
+      activeBudgetCount: state.budgets?.total ?? 0,
     };
-  }, [currentMonthKey, relevantBudgets.length, state.insights, state.netWorth]);
+  }, [currentMonthKey, state.budgets?.total, state.insights, state.netWorth]);
 
   const summary = [
     {
@@ -116,7 +120,7 @@ export default function DashboardPage() {
     {
       label: "Presupuestos",
       value: String(totals.activeBudgetCount),
-      detail: `Activos en ${currentMonthLabel}`,
+      detail: `Definidos para ${currentYear}`,
       icon: <PiggyBank className="h-5 w-5" />,
       accentClass: "text-[var(--app-warning)]",
       bgClass: "bg-[var(--app-warning-soft)]",
@@ -139,7 +143,7 @@ export default function DashboardPage() {
 
       {isLoading ? (
         <DashboardSkeleton />
-      ) : (
+      ) : error ? null : (
         <>
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             {summary.map((item, index) => (
@@ -213,14 +217,14 @@ export default function DashboardPage() {
             <div className="space-y-6">
               <Card className="animate-slideUp stagger-6">
                 <CardHeader className="flex flex-row items-center justify-between gap-4">
-                  <CardTitle>Presupuestos activos</CardTitle>
+                  <CardTitle>Presupuestos de {currentYear}</CardTitle>
                   <Link href="/app/budgets" className="text-sm font-medium text-[var(--app-accent)]">
                     Ver todos
                   </Link>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   {relevantBudgets.length ? (
-                    relevantBudgets.slice(0, 3).map((budget) => (
+                    relevantBudgets.map((budget) => (
                       <div
                         key={budget.id}
                         className="rounded-xl border border-[var(--app-border)] bg-[var(--app-panel-strong)] px-4 py-3"
@@ -235,7 +239,7 @@ export default function DashboardPage() {
                   ) : (
                     <EmptyState
                       title="Sin presupuestos"
-                      description={`No hay presupuestos para ${currentMonthLabel}.`}
+                      description={`No hay presupuestos para ${currentYear}.`}
                       icon={PiggyBank}
                       actionLabel="Crear presupuesto"
                       actionHref="/app/budgets"
