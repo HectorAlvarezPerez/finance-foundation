@@ -213,6 +213,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/budgets/copy-previous": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Copy Previous */
+        post: operations["copy_previous_api_v1_budgets_copy_previous_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/budgets/reorder": {
         parameters: {
             query?: never;
@@ -998,6 +1015,40 @@ export interface components {
             /** Deleted Count */
             deleted_count: number;
         };
+        /** BudgetCopyItem */
+        BudgetCopyItem: {
+            /** Amount */
+            amount: string;
+            /**
+             * Category Id
+             * Format: uuid
+             */
+            category_id: string;
+            /** Currency */
+            currency: string;
+            period_type: components["schemas"]["BudgetPeriodType"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "copy" | "skip";
+        };
+        /** BudgetCopyRequest */
+        BudgetCopyRequest: {
+            /** Dry Run */
+            dry_run: boolean;
+            /** Year */
+            year: number;
+        };
+        /** BudgetCopyResponse */
+        BudgetCopyResponse: {
+            /** Items */
+            items: components["schemas"]["BudgetCopyItem"][];
+            /** Source Year */
+            source_year: number;
+            /** Year */
+            year: number;
+        };
         /** BudgetCreate */
         BudgetCreate: {
             /** Amount */
@@ -1011,6 +1062,8 @@ export interface components {
             currency: string;
             /** @default monthly */
             period_type: components["schemas"]["BudgetPeriodType"];
+            /** Year */
+            year?: number;
         };
         /** BudgetListResponse */
         BudgetListResponse: {
@@ -1057,6 +1110,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Year */
+            year: number;
         };
         /** BudgetReorderRequest */
         BudgetReorderRequest: {
@@ -1117,6 +1172,8 @@ export interface components {
             /** Currency */
             currency?: string | null;
             period_type?: components["schemas"]["BudgetPeriodType"] | null;
+            /** Year */
+            year?: number;
         };
         /** BudgetUpsert */
         BudgetUpsert: {
@@ -2552,6 +2609,7 @@ export interface operations {
     list_budgets_api_v1_budgets_get: {
         parameters: {
             query?: {
+                year?: number;
                 limit?: number;
                 offset?: number;
                 period_type?: components["schemas"]["BudgetPeriodType"] | null;
@@ -2626,7 +2684,9 @@ export interface operations {
     };
     batch_delete_budgets_api_v1_budgets_batch_delete_post: {
         parameters: {
-            query?: never;
+            query?: {
+                year?: number;
+            };
             header?: {
                 "X-User-Id"?: string | null;
             };
@@ -2661,9 +2721,48 @@ export interface operations {
             };
         };
     };
-    reorder_budgets_api_v1_budgets_reorder_post: {
+    copy_previous_api_v1_budgets_copy_previous_post: {
         parameters: {
             query?: never;
+            header?: {
+                "X-User-Id"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                finance_foundation_session?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetCopyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetCopyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reorder_budgets_api_v1_budgets_reorder_post: {
+        parameters: {
+            query?: {
+                year?: number;
+            };
             header?: {
                 "X-User-Id"?: string | null;
             };
@@ -2731,7 +2830,9 @@ export interface operations {
     };
     get_budget_api_v1_budgets__budget_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                year?: number;
+            };
             header?: {
                 "X-User-Id"?: string | null;
             };
@@ -2764,7 +2865,9 @@ export interface operations {
     };
     delete_budget_api_v1_budgets__budget_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                year?: number;
+            };
             header?: {
                 "X-User-Id"?: string | null;
             };

@@ -11,6 +11,8 @@ from app.repositories.category_repository import CategoryRepository
 from app.schemas.budgets import (
     BudgetBatchDeleteRequest,
     BudgetBatchDeleteResponse,
+    BudgetCopyRequest,
+    BudgetCopyResponse,
     BudgetCreate,
     BudgetListResponse,
     BudgetRead,
@@ -27,6 +29,7 @@ def get_budget_service(db: DBSession) -> BudgetService:
     return BudgetService(BudgetRepository(db), CategoryRepository(db), db)
 
 
+YearQuery = Annotated[int, Query(ge=2000, le=2100)]
 BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 
 
@@ -34,6 +37,7 @@ BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 def list_budgets(
     user_id: ReadUserId,
     service: BudgetServiceDep,
+    year: YearQuery = 2026,
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     period_type: BudgetPeriodType | None = None,
@@ -43,6 +47,7 @@ def list_budgets(
 ) -> BudgetListResponse:
     return service.list_budgets(
         user_id=user_id,
+        year=year,
         limit=limit,
         offset=offset,
         period_type=period_type,
@@ -57,7 +62,7 @@ def list_budgets(
 def get_budget_spend(
     user_id: ReadUserId,
     service: BudgetServiceDep,
-    year: int = Query(ge=2000, le=2100),
+    year: YearQuery,
 ) -> BudgetSpendResponse:
     return service.get_spend(user_id=user_id, year=year)
 
@@ -72,13 +77,23 @@ def create_budget(
     return BudgetRead.model_validate(budget)
 
 
+@router.post("/copy-previous")
+def copy_previous(
+    payload: BudgetCopyRequest, user_id: CurrentUserId, service: BudgetServiceDep
+) -> BudgetCopyResponse:
+    return service.copy_previous(user_id=user_id, payload=payload)
+
+
 @router.post("/batch-delete", response_model=BudgetBatchDeleteResponse)
 def batch_delete_budgets(
     payload: BudgetBatchDeleteRequest,
     user_id: CurrentUserId,
     service: BudgetServiceDep,
+    year: YearQuery = 2026,
 ) -> BudgetBatchDeleteResponse:
-    deleted_count = service.delete_budgets(user_id=user_id, budget_ids=payload.budget_ids)
+    deleted_count = service.delete_budgets(
+        user_id=user_id, year=year, budget_ids=payload.budget_ids
+    )
     return BudgetBatchDeleteResponse(deleted_count=deleted_count)
 
 
@@ -87,8 +102,9 @@ def reorder_budgets(
     payload: BudgetReorderRequest,
     user_id: CurrentUserId,
     service: BudgetServiceDep,
+    year: YearQuery = 2026,
 ) -> Response:
-    service.reorder_budgets(user_id=user_id, budget_ids=payload.budget_ids)
+    service.reorder_budgets(user_id=user_id, year=year, budget_ids=payload.budget_ids)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -97,8 +113,9 @@ def get_budget(
     budget_id: uuid.UUID,
     user_id: ReadUserId,
     service: BudgetServiceDep,
+    year: YearQuery = 2026,
 ) -> BudgetRead:
-    budget = service.get_budget(user_id=user_id, budget_id=budget_id)
+    budget = service.get_budget(user_id=user_id, year=year, budget_id=budget_id)
     return BudgetRead.model_validate(budget)
 
 
@@ -118,6 +135,7 @@ def delete_budget(
     budget_id: uuid.UUID,
     user_id: CurrentUserId,
     service: BudgetServiceDep,
+    year: YearQuery = 2026,
 ) -> Response:
-    service.delete_budget(user_id=user_id, budget_id=budget_id)
+    service.delete_budget(user_id=user_id, year=year, budget_id=budget_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

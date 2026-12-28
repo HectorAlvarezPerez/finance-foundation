@@ -801,3 +801,55 @@ def test_upgrade_preserves_postgres_budget_ids_and_leaves_future_years_empty(pos
         assert rows[-1].id == original
         assert all(row.amount == 900 and row.position == 2 for row in rows)
     command.check(config)
+
+
+def test_postgres_concurrent_copies_claim_a_category_once(postgres_engine):
+    from threading import Barrier
+
+    from app.models.budget import Budget
+    from app.models.category import Category
+
+    command.upgrade(Config("alembic.ini"), "head")
+    owner, category = uuid4(), uuid4()
+    with Session(postgres_engine) as db:
+        db.add(
+            User(
+                id=owner,
+                name="Synthetic owner",
+                email="copy@example.org",
+                auth_provider_user_id=str(owner),
+            )
+        )
+        db.add(Category(id=category, user_id=owner, type="expense", name="Travel"))
+        for period in ("monthly", "annual"):
+            db.add(
+                Budget(
+                    user_id=owner,
+                    category_id=category,
+                    year=2026,
+                    period_type=period,
+                    currency="EUR",
+                    amount=50,
+                )
+            )
+        db.commit()
+
+    ready = Barrier(2, timeout=10)
+    with postgres_client(postgres_engine) as client:
+
+        def copy():
+            ready.wait()
+            response = client.post(
+                "/api/v1/budgets/copy-previous",
+                headers={"X-User-Id": str(owner)},
+                json={"year": 2027, "dry_run": False},
+            )
+            assert response.status_code == 200, response.text
+            return [item["status"] for item in response.json()["items"]]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(copy) for _ in range(2)]
+            assert sorted(job.result() for job in jobs) == [["copy", "copy"], ["skip", "skip"]]
+    with Session(postgres_engine) as db:
+        rows = db.scalars(sa.select(Budget).where(Budget.year == 2027)).all()
+        assert sorted(row.period_type for row in rows) == ["annual", "monthly"]
