@@ -69,7 +69,7 @@ def snapshot(row: Transaction | Budget) -> dict[str, Any]:
         "updated_at": as_utc(row.updated_at).isoformat(),
     }
     if isinstance(row, Budget):
-        return {**values, "period_type": row.period_type.value}
+        return {**values, "year": row.year, "period_type": row.period_type.value}
     return {
         **values,
         "account_id": str(row.account_id),
@@ -156,9 +156,6 @@ def apply_batch(db: Session, actor: AgentActor, payload: AgentBatchRequest) -> A
     applied = BatchApplication(db, actor.user_id, payload)
     applied.run()
     batch.summary = applied.summary.model_dump(mode="json")
-    # Distinguish new 2026 writes from summaries predating the migration.
-    for budget in batch.summary["budgets"]:
-        budget["year"] = 2026
     batch.changes = {
         "rows": applied.changes,
         "bank_line_count": sum(line.status != "known" for line in applied.summary.bank_lines),
@@ -783,9 +780,9 @@ class BatchApplication:
         )
         keys = set()
         for draft in self.payload.budgets:
-            key = (draft.category_id, draft.period_type)
+            key = (draft.year, draft.category_id, draft.period_type)
             if key in keys:
-                raise HTTPException(422, "A category and period may only appear once per batch")
+                raise HTTPException(422, "Duplicate budget year, category and period")
             keys.add(key)
             self._require_category(draft.category_id)
             period = BudgetPeriodType(draft.period_type)
@@ -793,7 +790,7 @@ class BatchApplication:
                 select(Budget)
                 .where(
                     Budget.user_id == self.user_id,
-                    Budget.year == 2026,
+                    Budget.year == draft.year,
                     Budget.category_id == draft.category_id,
                     Budget.period_type == period,
                 )
@@ -808,6 +805,7 @@ class BatchApplication:
                         **changes,
                         "category_id": draft.category_id,
                         "period_type": period,
+                        "year": draft.year,
                     },
                 )
             else:
@@ -817,6 +815,7 @@ class BatchApplication:
                 self.changes.append({"kind": "budget", "before": before, "after": after})
             self.summary.budgets.append(
                 BudgetResult(
+                    year=draft.year,
                     id=row.id,
                     category_id=draft.category_id,
                     period_type=draft.period_type,

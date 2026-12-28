@@ -65,6 +65,7 @@ _PUBLIC_FIELDS = {
     "ignored_lines",
     "budgets",
     "period_type",
+    "year",
     "currency",
 }
 

@@ -1236,6 +1236,13 @@
               }
             ],
             "title": "Previous Currency"
+          },
+          "year": {
+            "default": 2026,
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
           }
         },
         "required": [
@@ -1387,6 +1394,12 @@
             ],
             "title": "Period Type",
             "type": "string"
+          },
+          "year": {
+            "maximum": 2100.0,
+            "minimum": 2000.0,
+            "title": "Year",
+            "type": "integer"
           }
         },
         "required": [

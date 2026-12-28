@@ -277,6 +277,7 @@ def test_should_persist_nothing_when_the_batch_is_a_dry_run(batch_api):
     payload["statement"]["create_opening_balance"] = True
     payload["budgets"] = [
         {
+            "year": 2026,
             "category_id": batch_api.category(),
             "currency": "EUR",
             "amount": "200.00",
@@ -432,6 +433,7 @@ def test_should_restore_the_previous_budget_when_a_batch_is_undone(batch_api, cl
         "/api/v1/budgets",
         headers=batch_api.session,
         json={
+            "year": 2026,
             "category_id": category,
             "currency": "EUR",
             "amount": "120.00",
@@ -442,7 +444,7 @@ def test_should_restore_the_previous_budget_when_a_batch_is_undone(batch_api, cl
     payload = {
         "id": str(uuid4()),
         "dry_run": False,
-        "budgets": [{"category_id": category, "currency": "GBP", "amount": "180.00"}],
+        "budgets": [{"year": 2026, "category_id": category, "currency": "GBP", "amount": "180.00"}],
     }
     result = batch_api.post(payload)
     assert result.status_code == 200, result.text
@@ -456,7 +458,9 @@ def test_should_restore_the_previous_budget_when_a_batch_is_undone(batch_api, cl
     assert batch_api.undo(payload["id"]).json() == undone.json()
     assert batch_api.post(payload).status_code == 409
     assert batch_api.get(payload["id"]).json()["state"] == "undone"
-    current = client.get(f"/api/v1/budgets/{original_id}", headers=batch_api.headers).json()
+    current = client.get(
+        f"/api/v1/budgets/{original_id}?year=2026", headers=batch_api.headers
+    ).json()
     assert current["amount"] == "120.00"
     assert current["currency"] == "EUR"
 
@@ -697,7 +701,14 @@ def test_should_undo_a_budget_when_only_its_display_order_changed(batch_api):
     payload = {
         "id": str(uuid4()),
         "dry_run": False,
-        "budgets": [{"category_id": batch_api.category(), "currency": "EUR", "amount": "43.00"}],
+        "budgets": [
+            {
+                "year": 2026,
+                "category_id": batch_api.category(),
+                "currency": "EUR",
+                "amount": "43.00",
+            }
+        ],
     }
     assert batch_api.post(payload).status_code == 200
     with TestingSessionLocal() as db:
@@ -705,6 +716,9 @@ def test_should_undo_a_budget_when_only_its_display_order_changed(batch_api):
         batch = db.scalars(select(AgentBatch)).one()
         changes = deepcopy(batch.changes)
         change = changes["rows"][0]
+        if change["kind"] == "budget":
+            # Simulate a batch stored before budgets had a year.
+            change["after"].pop("year")
         created_at = datetime.fromisoformat(change["after"]["created_at"])
         change["after"]["created_at"] = created_at.astimezone(
             timezone(timedelta(hours=4))
@@ -767,7 +781,9 @@ def test_should_hide_foreign_resources_when_another_user_submits_their_ids(batch
     account_id = target["statement"]["account_id"]
     category_id = batch_api.category()
     target["transactions"][0]["category_id"] = category_id
-    target["budgets"] = [{"category_id": category_id, "currency": "EUR", "amount": "40.00"}]
+    target["budgets"] = [
+        {"year": 2026, "category_id": category_id, "currency": "EUR", "amount": "40.00"}
+    ]
     own = batch_api.post(target)
     assert own.status_code == 200
     movement_id = own.json()["summary"]["bank_lines"][0]["transaction_id"]
@@ -1389,3 +1405,106 @@ def test_should_reject_transfer_pairing_when_the_opposite_leg_is_ineligible(batc
     else:
         assert "opposite amount" in detail["message"]
     assert database_counts() == (1, 0, 0, 0)
+
+
+def test_legacy_budget_batch_defaults_only_an_omitted_year_to_2026(batch_api):
+    draft = {"category_id": batch_api.category(), "currency": "EUR", "amount": "5.00"}
+    for year in (None, "2026", True, 1999, 2101):
+        invalid = {"id": str(uuid4()), "budgets": [{**draft, "year": year}]}
+        assert batch_api.post(invalid).status_code == 422
+    payload = {"id": str(uuid4()), "budgets": [draft]}
+    for dry_run in (True, False):
+        response = batch_api.post({**payload, "dry_run": dry_run})
+        assert response.status_code == 200, response.text
+        assert response.json()["summary"]["budgets"][0]["year"] == 2026
+        with TestingSessionLocal() as db:
+            assert list(db.scalars(select(Budget.year))) == ([] if dry_run else [2026])
+
+
+def test_preserve_legacy_budget_digest_and_distinguish_explicit_years(batch_api):
+    # Recorded by the preceding server using this exact synthetic request.
+    draft = {"category_id": str(UUID(int=2)), "currency": "EUR", "amount": "5.00"}
+    payload = {"id": str(UUID(int=4)), "dry_run": False, "budgets": [draft]}
+    assert _payload_hash(AgentBatchRequest.model_validate(payload)) == (
+        "55f599a832227774e9cc27aa6c3d86d8e2ad692693ee3f8d74b55f4da06add9d"
+    )
+
+    draft["category_id"] = batch_api.category()
+    first = batch_api.post(payload)
+    assert first.status_code == 200
+    assert batch_api.post(payload).json() == first.json()
+    for change in ({"year": 2026}, {"year": 2027}, {"amount": "6.00"}):
+        assert batch_api.post({**payload, "budgets": [{**draft, **change}]}).status_code == 409
+    assert database_counts() == (0, 0, 1, 1)
+
+
+def test_batch_simulation_and_undo_distinguish_budget_years(batch_api):
+    draft = {"category_id": batch_api.category(), "currency": "EUR", "amount": "10.00"}
+    payload = {"id": str(uuid4()), "budgets": [{**draft, "year": year} for year in (2026, 2027)]}
+    preview = batch_api.post(payload).json()["summary"]["budgets"]
+    assert [row["year"] for row in preview] == [2026, 2027]
+    assert database_counts() == (0, 0, 0, 0)
+    assert batch_api.post({**payload, "dry_run": False}).status_code == 200
+    edit = {
+        "id": str(uuid4()),
+        "dry_run": False,
+        "budgets": [{**draft, "year": 2027, "amount": "15.00"}],
+    }
+    assert batch_api.post(edit).status_code == 200
+    with TestingSessionLocal() as db:
+        assert {b.year: b.amount for b in db.scalars(select(Budget))} == {2026: 10, 2027: 15}
+    assert batch_api.undo(edit["id"]).json()["restored_budgets"] == 1
+    with TestingSessionLocal() as db:
+        assert {b.year: b.amount for b in db.scalars(select(Budget))} == {2026: 10, 2027: 10}
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_legacy_undo_only_restores_an_unchanged_2026_budget(batch_api, client, edited):
+    category = batch_api.category()
+    url = "/api/v1/budgets"
+    draft = {"category_id": category, "year": 2026, "currency": "EUR", "amount": "100.00"}
+    original = client.post(url, headers=batch_api.session, json=draft).json()
+    payload = {"id": str(uuid4()), "dry_run": False, "budgets": [{**draft, "amount": "200.00"}]}
+    assert batch_api.post(payload).status_code == 200
+    # Recreate the persisted pre-migration audit format and a migrated historical copy.
+    with TestingSessionLocal() as db:
+        batch = db.scalars(select(AgentBatch)).one()
+        summary = deepcopy(batch.summary)
+        summary["budgets"][0].pop("year")
+        batch.summary = summary
+        changes = deepcopy(batch.changes)
+        for snapshot in ("before", "after"):
+            changes["rows"][0][snapshot].pop("year")
+        batch.changes = changes
+        db.commit()
+    assert (
+        client.post(
+            url, headers=batch_api.session, json={**draft, "year": 2025, "amount": "200.00"}
+        ).status_code
+        == 201
+    )
+    summary = batch_api.get(payload["id"]).json()["summary"]
+    assert summary["budgets"][0]["year"] == 2026
+    assert "2026" in summary["warnings"][0] and "2000 a 2025" in summary["warnings"][0]
+    if edited:
+        assert (
+            client.patch(
+                f"{url}/{original['id']}",
+                headers=batch_api.session,
+                json={"year": 2026, "amount": "300.00"},
+            ).status_code
+            == 200
+        )
+    for dry_run in (True, False):
+        response = batch_api.undo(payload["id"], dry_run=dry_run)
+        if edited:
+            assert response.status_code == 409
+            assert response.json()["detail"]["code"] == "undo_conflict"
+        else:
+            assert response.json()["restored_budgets"] == 1
+        expected = 300 if edited else (200 if dry_run else 100)
+        with TestingSessionLocal() as db:
+            assert {b.year: b.amount for b in db.scalars(select(Budget))} == {
+                2025: 200,
+                2026: expected,
+            }
