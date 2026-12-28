@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 
@@ -55,26 +54,9 @@ def test_should_reject_unsafe_urls_when_the_transport_is_not_allowed(base_url):
 
 
 @pytest.mark.parametrize("flags", [[], ["--commit"]])
-def test_apply_preserves_omitted_year_and_dry_run_default(tmp_path, flags):
+def test_apply_rejects_missing_budget_year_before_request(tmp_path, flags):
     batch = tmp_path / "draft.json"
-    payload = {"budgets": [{"amount": "5.00", "currency": "EUR"}]}
-    batch.write_text(json.dumps(payload))
-    args = ff.make_parser().parse_args(["apply", str(batch), *flags])
-
-    def respond(request):
-        assert json.loads(request.content) == {**payload, "dry_run": not flags}
-        return httpx.Response(200, json={"ok": True})
-
-    with httpx.Client(
-        base_url="https://example.org", transport=httpx.MockTransport(respond)
-    ) as client:
-        assert ff.execute(ff.FinanceClient(client, "synthetic"), args) == {"ok": True}
-
-
-@pytest.mark.parametrize("flags", [[], ["--commit"]])
-def test_apply_rejects_null_budget_year_before_request(tmp_path, flags):
-    batch = tmp_path / "draft.json"
-    batch.write_text('{"budgets":[{"amount":"5.00","year":null}]}')
+    batch.write_text('{"budgets":[{"amount":"5.00"}]}')
     args = ff.make_parser().parse_args(["apply", str(batch), *flags])
     with httpx.Client(
         base_url="https://example.org",

@@ -12,7 +12,7 @@ BudgetYear = Annotated[int, Field(strict=True, ge=2000, le=2100)]
 
 
 class BudgetBase(BaseModel):
-    year: BudgetYear = Field(default_factory=lambda: 2026)
+    year: BudgetYear
     category_id: uuid.UUID
     period_type: BudgetPeriodType = BudgetPeriodType.MONTHLY
     currency: str = Field(min_length=3, max_length=3)
@@ -24,7 +24,7 @@ class BudgetCreate(BudgetBase):
 
 
 class BudgetUpdate(BaseModel):
-    year: BudgetYear = Field(default_factory=lambda: 2026)
+    year: BudgetYear
     category_id: uuid.UUID | None = None
     period_type: BudgetPeriodType | None = None
     currency: str | None = Field(default=None, min_length=3, max_length=3)

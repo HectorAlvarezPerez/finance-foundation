@@ -1407,35 +1407,16 @@ def test_should_reject_transfer_pairing_when_the_opposite_leg_is_ineligible(batc
     assert database_counts() == (1, 0, 0, 0)
 
 
-def test_legacy_budget_batch_defaults_only_an_omitted_year_to_2026(batch_api):
-    draft = {"category_id": batch_api.category(), "currency": "EUR", "amount": "5.00"}
-    for year in (None, "2026", True, 1999, 2101):
-        invalid = {"id": str(uuid4()), "budgets": [{**draft, "year": year}]}
-        assert batch_api.post(invalid).status_code == 422
-    payload = {"id": str(uuid4()), "budgets": [draft]}
+def test_missing_budget_year_rejects_entire_mixed_batch(batch_api):
+    payload = make_batch(batch_api)
+    payload["budgets"] = [
+        {"category_id": batch_api.category(), "currency": "EUR", "amount": "5.00"}
+    ]
     for dry_run in (True, False):
         response = batch_api.post({**payload, "dry_run": dry_run})
-        assert response.status_code == 200, response.text
-        assert response.json()["summary"]["budgets"][0]["year"] == 2026
-        with TestingSessionLocal() as db:
-            assert list(db.scalars(select(Budget.year))) == ([] if dry_run else [2026])
-
-
-def test_preserve_legacy_budget_digest_and_distinguish_explicit_years(batch_api):
-    # Recorded by the preceding server using this exact synthetic request.
-    draft = {"category_id": str(UUID(int=2)), "currency": "EUR", "amount": "5.00"}
-    payload = {"id": str(UUID(int=4)), "dry_run": False, "budgets": [draft]}
-    assert _payload_hash(AgentBatchRequest.model_validate(payload)) == (
-        "55f599a832227774e9cc27aa6c3d86d8e2ad692693ee3f8d74b55f4da06add9d"
-    )
-
-    draft["category_id"] = batch_api.category()
-    first = batch_api.post(payload)
-    assert first.status_code == 200
-    assert batch_api.post(payload).json() == first.json()
-    for change in ({"year": 2026}, {"year": 2027}, {"amount": "6.00"}):
-        assert batch_api.post({**payload, "budgets": [{**draft, **change}]}).status_code == 409
-    assert database_counts() == (0, 0, 1, 1)
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", "budgets", 0, "year"]
+        assert database_counts() == (0, 0, 0, 0)
 
 
 def test_batch_simulation_and_undo_distinguish_budget_years(batch_api):

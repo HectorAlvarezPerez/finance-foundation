@@ -1063,7 +1063,7 @@ export interface components {
             /** @default monthly */
             period_type: components["schemas"]["BudgetPeriodType"];
             /** Year */
-            year?: number;
+            year: number;
         };
         /** BudgetListResponse */
         BudgetListResponse: {
@@ -1178,7 +1178,7 @@ export interface components {
             currency?: string | null;
             period_type?: components["schemas"]["BudgetPeriodType"] | null;
             /** Year */
-            year?: number;
+            year: number;
         };
         /** BudgetUpsert */
         BudgetUpsert: {
@@ -1198,7 +1198,7 @@ export interface components {
              */
             period_type: "monthly" | "annual";
             /** Year */
-            year?: number;
+            year: number;
         };
         /** CategorizationRuleCreate */
         CategorizationRuleCreate: {
@@ -2615,8 +2615,8 @@ export interface operations {
     };
     list_budgets_api_v1_budgets_get: {
         parameters: {
-            query?: {
-                year?: number;
+            query: {
+                year: number;
                 limit?: number;
                 offset?: number;
                 period_type?: components["schemas"]["BudgetPeriodType"] | null;
@@ -2691,8 +2691,8 @@ export interface operations {
     };
     batch_delete_budgets_api_v1_budgets_batch_delete_post: {
         parameters: {
-            query?: {
-                year?: number;
+            query: {
+                year: number;
             };
             header?: {
                 "X-User-Id"?: string | null;
@@ -2767,8 +2767,8 @@ export interface operations {
     };
     reorder_budgets_api_v1_budgets_reorder_post: {
         parameters: {
-            query?: {
-                year?: number;
+            query: {
+                year: number;
             };
             header?: {
                 "X-User-Id"?: string | null;
@@ -2837,8 +2837,8 @@ export interface operations {
     };
     get_budget_api_v1_budgets__budget_id__get: {
         parameters: {
-            query?: {
-                year?: number;
+            query: {
+                year: number;
             };
             header?: {
                 "X-User-Id"?: string | null;
@@ -2872,8 +2872,8 @@ export interface operations {
     };
     delete_budget_api_v1_budgets__budget_id__delete: {
         parameters: {
-            query?: {
-                year?: number;
+            query: {
+                year: number;
             };
             header?: {
                 "X-User-Id"?: string | null;

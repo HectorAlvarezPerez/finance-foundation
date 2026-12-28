@@ -604,7 +604,7 @@ def test_copy_only_missing_categories_and_keep_prior_years_intact(client, user_i
     assert _get_spend(client, user_id, 2026)["items"] == []
 
 
-def test_legacy_budget_requests_use_2026_but_copy_requires_year_and_mode(client, user_id):
+def test_budget_writes_require_explicit_year_and_copy_mode(client, user_id):
     headers = {"X-User-Id": str(user_id)}
     url = "/api/v1/budgets"
     draft = {
@@ -612,11 +612,8 @@ def test_legacy_budget_requests_use_2026_but_copy_requires_year_and_mode(client,
         "currency": "EUR",
         "amount": "5.00",
     }
-    assert client.post(url, headers=headers, json={**draft, "year": None}).status_code == 422
-    created = client.post(url, headers=headers, json=draft)
-    assert created.status_code == 201
-    assert created.json()["year"] == 2026
-    assert client.get(url, headers=headers).json()["items"] == [created.json()]
+    assert client.post(url, headers=headers, json=draft).status_code == 422
+    assert client.get(url, headers=headers).status_code == 422
     for payload in (
         {"year": 2027},
         {"dry_run": False},
@@ -624,12 +621,9 @@ def test_legacy_budget_requests_use_2026_but_copy_requires_year_and_mode(client,
         {"year": 2027, "dry_run": "false"},
     ):
         assert client.post(url + "/copy-previous", headers=headers, json=payload).status_code == 422
-    path = f"{url}/{created.json()['id']}"
-    assert client.patch(path, headers=headers, json={"year": None}).status_code == 422
-    updated = client.patch(path, headers=headers, json={"amount": "2.00"})
-    assert updated.status_code == 200
-    assert updated.json()["year"] == 2026
-    assert client.delete(path, headers=headers).status_code == 204
+    path = f"{url}/{uuid.uuid4()}"
+    assert client.patch(path, headers=headers, json={"amount": "2.00"}).status_code == 422
+    assert client.delete(path, headers=headers).status_code == 422
 
 
 def test_copy_does_not_read_another_users_budgets(client, user_id):
