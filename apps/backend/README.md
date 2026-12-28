@@ -65,3 +65,19 @@ should be empty. The API reports the affected tables and stops at startup if
 the database contains orphaned records left by an earlier release.
 
 Para cargar movimientos y presupuestos desde un agente, consulta la [guía de ff](scripts/AGENT.md).
+
+## Presupuestos por año
+
+En `/api/v1/budgets`, usa `year` entre 2000 y 2100 en la consulta de listado, detalle, gasto, borrado, `batch-delete` y `reorder`. En POST y PATCH se exige en el JSON como entero. PATCH comprueba el año del recurso y nunca lo traslada. Cada categoría puede tener un presupuesto mensual y otro anual por usuario y año. El mensual se aplica a los doce meses de ese año.
+
+`POST /api/v1/budgets/copy-previous` recibe `{"year":2027,"dry_run":true}`. Devuelve `year`, `source_year` e `items` con categoría (`category_id`), periodo (`period_type`), importe (`amount`), moneda (`currency`) y `status`. Una categoría definida en destino se omite por completo (`skip`). Las demás conservan todos sus periodos (`copy`). Con `dry_run: false` se recalcula bajo el bloqueo de escritura del usuario y se confirma en una transacción. La vista previa no reserva filas.
+
+La revisión `ab72c194e603` conserva los identificadores y valores originales en 2026 y materializa una referencia independiente por año de 2000 a 2025. Cada plantilla pasa a ocupar 27 filas. Los años posteriores empiezan vacíos. La migración solo modifica presupuestos. Guarda una copia de seguridad antes de aplicarla. Volver al modelo recurrente requiere restaurar esa copia, porque fusionar años perdería información.
+
+### Preparación y recuperación
+
+Antes de migrar, detén todas las versiones antiguas de la API y los procesos de carga, espera a que terminen las escrituras y verifica la copia de seguridad con el servicio detenido. Mantén el corte hasta que solo se pueda iniciar la versión compatible. El código anterior leería todos los años juntos y podría actualizar una fila arbitraria.
+
+El corte es fijo. Si la actualización ocurre en 2027, incluso los últimos cambios hechos con la versión recurrente se asignan a 2026 y sus referencias anteriores. Antes de migrar, confirma con la persona titular cómo se asignarán los importes y qué cambia al [deshacer lotes antiguos](scripts/AGENT.md#lotes-con-presupuestos-anteriores-a-la-migración). El borrado de una categoría sigue eliminando sus presupuestos de todos los años.
+
+Con presupuestos presentes, Alembic bloquea la vuelta al esquema anterior. Restaurar la base completa desde la copia **también descarta los movimientos, lotes y demás cambios posteriores a esa copia**. Antes de restaurar, detén las escrituras, preserva el estado actual y revisa cómo recuperar y conciliar esos cambios sin duplicarlos.

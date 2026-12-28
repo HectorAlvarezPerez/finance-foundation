@@ -379,24 +379,28 @@ def seed_demo_data() -> None:
 
         budgets = [
             Budget(
+                year=today.year,
                 user_id=user.id,
                 category_id=food_category.id,
                 currency="EUR",
                 amount=Decimal("180.00"),
             ),
             Budget(
+                year=today.year,
                 user_id=user.id,
                 category_id=transport_category.id,
                 currency="EUR",
                 amount=Decimal("40.00"),
             ),
             Budget(
+                year=today.year,
                 user_id=user.id,
                 category_id=leisure_category.id,
                 currency="EUR",
                 amount=Decimal("100.00"),
             ),
             Budget(
+                year=today.year,
                 user_id=user.id,
                 category_id=housing_category.id,
                 currency="EUR",
