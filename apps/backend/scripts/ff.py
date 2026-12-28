@@ -94,7 +94,8 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("context")
+    context = commands.add_parser("context")
+    context.add_argument("--year", type=int)
 
     transactions = commands.add_parser("transactions")
     transactions.add_argument("--from", dest="date_from", required=True)
@@ -121,11 +122,15 @@ def make_parser() -> argparse.ArgumentParser:
 def execute(api: FinanceClient, args: argparse.Namespace) -> Any:
     match args.command:
         case "context":
+            if args.year is None:
+                print("Presupuestos sin consultar. Indica --year para incluirlos.", file=sys.stderr)
             return {
                 "accounts": api.list_all("accounts"),
                 "categories": api.list_all("categories"),
                 "rules": api.request("GET", "categorization-rules")["items"],
-                "budgets": api.list_all("budgets"),
+                "budgets": api.list_all("budgets", year=str(args.year))
+                if args.year is not None
+                else [],
             }
         case "transactions":
             filters = {"date_from": args.date_from, "date_to": args.date_to}
@@ -138,6 +143,14 @@ def execute(api: FinanceClient, args: argparse.Namespace) -> Any:
             payload = json.loads(args.file.read_text(encoding="utf-8"))
             if not isinstance(payload, dict):
                 raise FFError("A batch file must contain one JSON object")
+            budgets = payload.get("budgets", [])
+            if isinstance(budgets, list):
+                for budget in budgets:
+                    if isinstance(budget, dict) and "year" not in budget:
+                        continue
+                    year = budget.get("year") if isinstance(budget, dict) else None
+                    if type(year) is not int or not 2000 <= year <= 2100:
+                        raise FFError("Each budget requires an integer year between 2000 and 2100")
             payload["dry_run"] = not args.commit
             return api.request("POST", "agent-batches", json=payload)
         case "batch":

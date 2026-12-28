@@ -629,6 +629,9 @@ def run_documented_rollback(postgres_engine, tmp_path):
         f"#!{sys.executable}\n"
         + """import os
 import sys
+from pathlib import Path
+
+Path(__file__).with_name("compose.called").touch()
 args = sys.argv[1:]
 if args == ["compose", "stop", "gateway", "frontend", "backend"]:
     sys.exit(0)
@@ -654,7 +657,9 @@ sys.exit(f"Unexpected Compose invocation: {args}")
         "POSTGRES_DB": str(url.database),
     }
 
-    def run():
+    def run(origin: str | None = PAYFLOW):
+        if origin is not None:
+            (tmp_path / "revision.before").write_text(f"{origin}\n")
         return subprocess.run(
             ["bash", "--noprofile", "--norc", "-c", script],
             env=env,
@@ -698,6 +703,7 @@ def test_should_guard_the_documented_rollback_when_started_from_a_fresh_shell(
             conn.execute(sa.text("DROP TABLE agent_bank_lines"))
 
     result = run_documented_rollback()
+    assert (tmp_path / "compose.called").exists()
     blocked = state in {"head_with_data", "head_incomplete"}
     with postgres_engine.connect() as conn:
         revision = MigrationContext.configure(conn).get_current_revision()
@@ -715,6 +721,24 @@ def test_should_guard_the_documented_rollback_when_started_from_a_fresh_shell(
         assert len(rotation_files) == 1
         assert rotation_files[0].stat().st_mode & 0o777 == 0o600
         assert re.fullmatch(r"[a-f0-9]{96}", rotation_files[0].read_text().strip())
+
+
+@pytest.mark.parametrize("origin", [None, "893e654a2e8b"], ids=["missing", "agent"])
+def test_should_refuse_rollback_before_calling_compose_without_a_payflow_origin(
+    postgres_engine, run_documented_rollback, tmp_path, origin
+):
+    # The current revision alone would allow a downgrade with empty agent tables.
+    command.upgrade(Config("alembic.ini"), "893e654a2e8b")
+
+    result = run_documented_rollback(origin)
+
+    assert result.returncode == 1
+    assert "Falta la revisión de origen o no corresponde a Payflow" in result.stderr
+    assert not (tmp_path / "compose.called").exists()
+    assert not (tmp_path / "totals.rollback").exists()
+    assert not list(tmp_path.glob("session-secret.rollback.*"))
+    with postgres_engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() == "893e654a2e8b"
 
 
 def test_should_keep_a_cookie_revoked_when_reinstalling_after_rollback_with_a_new_secret(

@@ -38,7 +38,7 @@ class Budget(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("year BETWEEN 2000 AND 2100", name="year_range"),
     )
 
-    year: Mapped[int] = mapped_column(Integer, nullable=False, default=2026)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
         ForeignKey("users.id", ondelete="CASCADE"),

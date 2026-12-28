@@ -1,8 +1,15 @@
 # Actualizar la instancia Payflow
 
-La migración prevista parte de `7a1f2c3d4e5f` en PostgreSQL 18.4 y acaba en
-`893e654a2e8b`. La revisión intermedia `6c18a8dae194` añade la versión de
-sesión. La última añade el esquema del agente y endurece la restricción de Payflow.
+El backend con presupuestos por año requiere la revisión `ab72c194e603`.
+En PostgreSQL 18.4, Alembic aplica las revisiones pendientes según el origen.
+
+| Revisión de origen | Revisiones pendientes en orden |
+| --- | --- |
+| `7a1f2c3d4e5f` (Payflow) | `6c18a8dae194`, `893e654a2e8b`, `ab72c194e603` |
+| `6c18a8dae194` (versión de sesión) | `893e654a2e8b`, `ab72c194e603` |
+| `893e654a2e8b` (agente) | `ab72c194e603` |
+
+La revisión del agente endurece la restricción de Payflow.
 Si hay importes Payflow sin un rol, la actualización se detiene antes de
 modificar el esquema del agente. Revisa esas filas con su origen antes de
 continuar. Alembic reconoce
@@ -18,8 +25,8 @@ nuevas. El historial de la instancia procede de su propia base o de su copia.
   La cookie segura funciona por HTTPS en ngrok. Para contar también con acceso
   local bajo esa configuración, sirve HTTPS en loopback o mantén el modo local.
 - Conserva el secreto existente de 96 caracteres, el nombre de la cookie y
-  `SESSION_COOKIE_SAMESITE=lax`. Las sesiones anteriores caducan por el cambio
-  de formato de la cookie. Para una vuelta atrás o reinstalación, rota el
+  `SESSION_COOKIE_SAMESITE=lax`. Si partes de Payflow, las sesiones anteriores
+  caducan por el cambio de formato de la cookie. Para una vuelta atrás o reinstalación, rota el
   secreto como se indica más abajo. Vuelve a entrar con el correo y la contraseña de
   la aplicación que ya usas. El OAuth de ngrok sigue delante de la aplicación.
 - Confirma `ALLOW_REGISTRATION=false` y `ALLOW_DEV_USER_HEADER=false`. Deja
@@ -58,10 +65,12 @@ y los IDs de las imágenes en ejecución.
    docker compose build backend frontend
    ```
 
-2. Detén el tráfico de la app y cualquier escritor externo. Deja PostgreSQL
-   corriendo. Guarda las copias fuera del repositorio y con acceso restringido.
-   Aborta si falla algún comando o la revisión actual difiere de
-   `7a1f2c3d4e5f`.
+2. Detén el tráfico, todas las réplicas del backend antiguo, las cargas de ff
+   y cualquier escritor externo. Espera a que terminen las escrituras y evita
+   reinicios automáticos. Mantén PostgreSQL en marcha y el corte activo hasta
+   verificar la nueva versión. El backend antiguo podría modificar el año
+   equivocado tras la migración. Guarda las copias fuera del repositorio y con
+   acceso restringido. Aborta si falla algún comando o el origen es inesperado.
 
    ```sh
    set -eu
@@ -75,7 +84,10 @@ y los IDs de las imágenes en ejecución.
    pg_call 'postgres --version'
    pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version_num FROM alembic_version"' \
      > "$backup_dir/revision.before"
-   test "$(cat "$backup_dir/revision.before")" = 7a1f2c3d4e5f
+   case "$(cat "$backup_dir/revision.before")" in
+     7a1f2c3d4e5f|6c18a8dae194|893e654a2e8b) ;;
+     *) printf '%s\n' 'Revisión de origen inesperada.' >&2; exit 1 ;;
+   esac
 
    pg_call 'exec pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
      > "$backup_dir/pre-upgrade.dump"
@@ -92,25 +104,36 @@ y los IDs de las imágenes en ejecución.
 
 3. Guarda los totales y aplica la migración explícita desde la imagen nueva.
    El backend nuevo debe apuntar a la misma base que acabas de respaldar.
-   Verifica que Alembic solo ejecuta las dos revisiones esperadas.
+   Sigue en la misma terminal. Comprueba las revisiones de la tabla anterior.
+   No arranques la aplicación en una revisión intermedia.
 
    ```sh
    totals() {
      pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*), SUM(amount), SUM(payflow_gross_amount), SUM(payflow_full_net_amount) FROM transactions GROUP BY GROUPING SETS ((), (payflow_role)) ORDER BY GROUPING(payflow_role), payflow_role"'
    }
    totals > "$backup_dir/totals.before"
-   docker compose run --rm --no-deps backend alembic upgrade 893e654a2e8b
+   pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM budgets"' > "$backup_dir/budgets.before"
+   docker compose run --rm --no-deps backend alembic upgrade ab72c194e603
    docker compose run --rm --no-deps backend alembic current
+   pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version_num FROM alembic_version"' > "$backup_dir/revision.after"
+   test "$(cat "$backup_dir/revision.after")" = ab72c194e603
+   pg_call 'exec psql -X -v ON_ERROR_STOP=1 -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT year, COUNT(*) FROM budgets GROUP BY year ORDER BY year"' > "$backup_dir/budgets.after"
+   awk -v n="$(cat "$backup_dir/budgets.before")" 'BEGIN {if (n > 0) for (y=2000; y<=2026; y++) print y "|" n}' > "$backup_dir/budgets.expected"
+   diff -u "$backup_dir/budgets.expected" "$backup_dir/budgets.after"
    totals > "$backup_dir/totals.after"
    diff -u "$backup_dir/totals.before" "$backup_dir/totals.after"
    ```
 
-4. Arranca `backend` y `frontend`, comprueba su salud y luego arranca
+4. Si la revisión coincide y ambas comparaciones pasan, arranca únicamente
+   las imágenes nuevas de `backend` y `frontend`, comprueba su salud y luego arranca
    `gateway`. Usa `--no-deps` porque la base está arriba y la migración
    ya se aplicó. Comprueba la salud en `127.0.0.1:8180/api/v1/health`.
    Entra con la contraseña existente por loopback y por ngrok, con OAuth en
    ngrok. Verifica cuentas, totales y la tarjeta «Ahorro con Payflow» de un mes
-   con datos antes de reanudar las escrituras. Emite un token de agente cuando
+   con datos antes de reanudar las escrituras. Contrasta los identificadores
+   e importes de 2026 con el respaldo, los importes de 2025 y la ausencia de
+   presupuestos en 2027. El [corte histórico](../apps/backend/README.md#preparación-y-recuperación)
+   permanece en 2026 aunque se migre después. Emite un token de agente cuando
    decidas habilitar ff.
 
    ```sh
@@ -122,6 +145,36 @@ y los IDs de las imágenes en ejecución.
 
 ## Vuelta atrás
 
+Consulta `revision.before` y la revisión actual de la base con las escrituras
+detenidas. Si la base alcanzó `ab72c194e603`, o si el origen era
+`893e654a2e8b` o `6c18a8dae194`, **omite el bloque de downgrade a Payflow**.
+Con presupuestos presentes, la migración por año impide el downgrade para
+evitar perder importes independientes. Si una transacción fallida dejó la
+base en su revisión original, comprueba los datos contra el respaldo antes
+de recuperar las imágenes de esa revisión.
+
+### Restaurar la revisión de origen
+
+Si necesitas recuperar la base, conserva primero una copia del estado actual.
+En una terminal nueva, define `backup_dir` con la ruta del respaldo previo.
+Volver al respaldo previo descarta también movimientos, lotes y otros cambios
+posteriores. Concilia esas diferencias antes de cambiar de base. Verifica
+`sha256sum -c "$backup_dir/pre-upgrade.sha256"` y restaura el archivo en una
+base PostgreSQL 18 vacía y separada mediante
+`pg_restore --exit-on-error --single-transaction --dbname BASE_DE_RECUPERACION "$backup_dir/pre-upgrade.dump"`.
+Comprueba allí la revisión contra `revision.before`, los totales de movimientos
+contra `totals.before`, los presupuestos recurrentes contra `budgets.before`
+y los datos del agente si ya existían. Tras autorizar el cambio de destino,
+usa la configuración y las imágenes de origen con una clave de sesión nueva.
+Valida la salud, el acceso y los totales antes de reabrir las escrituras.
+Conserva la base original y ambos respaldos.
+
+### Reversión parcial exclusiva de instalaciones que partieron de Payflow
+
+Usa este procedimiento solo si el origen era `7a1f2c3d4e5f` y la actualización
+se detuvo en esa revisión o en `893e654a2e8b`. Si quedó en `6c18a8dae194`,
+recupera la copia de origen como se indica arriba.
+
 Si el corte aún está activo y la base está en `893e654a2e8b`, confirma desde la
 base que `agent_batches`, `agent_tokens` y `agent_bank_lines` siguen
 vacías. El downgrade elimina esas tablas. Si hubo escrituras del agente o de
@@ -132,7 +185,9 @@ antes de hacer cualquier downgrade o recuperar el dump anterior.
 Para revertir durante el corte, detén también cualquier escritor externo.
 Ejecuta este bloque con Bash, desde el proyecto Compose con la imagen nueva
 configurada y PostgreSQL en marcha. Exporta antes `BACKUP_DIR` con la ruta
-privada que contiene `totals.before`. Si Alembic ya volvió a `7a1f2c3d4e5f`
+privada que contiene `totals.before` y `revision.before`. El bloque exige que
+la revisión de origen sea exactamente `7a1f2c3d4e5f`. Si falta o difiere,
+detente y revisa el respaldo. Si Alembic ya volvió a `7a1f2c3d4e5f`
 por un fallo transaccional, el bloque comprueba los totales y prepara el
 arranque anterior.
 
@@ -147,6 +202,11 @@ set -euo pipefail
 umask 077
 backup_dir=${BACKUP_DIR:?Indica la ruta del respaldo previo}
 test -r "$backup_dir/totals.before"
+if [[ ! -f "$backup_dir/revision.before" ]] ||
+   ! printf '%s\n' '7a1f2c3d4e5f' | cmp -s - "$backup_dir/revision.before"; then
+  printf '%s\n' 'Falta la revisión de origen o no corresponde a Payflow. Revisa el respaldo.' >&2
+  exit 1
+fi
 
 query() {
   docker compose exec -T postgres sh -ec \
@@ -211,8 +271,5 @@ reinstalación posterior usa una nueva clave y evita restaurar claves de
 sesión de copias anteriores. Arranca `backend` y `frontend` con
 `docker compose up -d --no-deps --no-build backend frontend`, revisa su
 salud y arranca `gateway`. Comprueba la contraseña y los totales.
-Restaurar el dump es el recurso si falla la vuelta atrás o los totales no
-cuadran. Restaura primero en una base PostgreSQL 18 vacía y separada con
-`pg_restore --exit-on-error --single-transaction --dbname BASE_DE_RECUPERACION`,
-valida la revisión, los totales y el acceso, y solo entonces autoriza el cambio
-del destino de Compose. Conserva la base original y ambos respaldos.
+Si falla la vuelta atrás o los totales difieren, mantén el corte y sigue
+[Restaurar la revisión de origen](#restaurar-la-revisión-de-origen).
